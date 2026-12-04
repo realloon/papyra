@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <ThingDef>
+    <defName>Papyra_TestBlade</defName>
+    <label>test blade</label>
+    <tradeability>All</tradeability>
+    <altitudeLayer>Item</altitudeLayer>
+    <stackLimit>1</stackLimit>
+    <!-- <unknownField>should be red</unknownField> -->
+  </ThingDef>
+</Defs>

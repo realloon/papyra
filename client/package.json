@@ -1,0 +1,62 @@
+{
+  "name": "papyra",
+  "displayName": "Papyra",
+  "description": "Custom XML language server prototype",
+  "version": "0.1.0",
+  "publisher": "papyra-dev",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:xml"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Papyra",
+      "properties": {
+        "papyra.dotnetPath": {
+          "type": "string",
+          "default": "dotnet",
+          "description": "Path to the dotnet executable."
+        },
+        "papyra.serverDll": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to Papyra.Server.dll."
+        },
+        "papyra.rimworldPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to RimWorld installation directory or Assembly-CSharp.dll. Auto-detected if empty."
+        },
+        "papyra.diagnostics.redundantDefault": {
+          "type": "string",
+          "enum": [
+            "hint",
+            "information",
+            "warning",
+            "off"
+          ],
+          "default": "hint",
+          "description": "Severity level for redundant default value diagnostics (PAP020)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.2"
+  }
+}

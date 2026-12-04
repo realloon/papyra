@@ -1,0 +1,8 @@
+bin/
+obj/
+client/node_modules/
+client/out/
+*.vsix
+.DS_Store
+.idea/
+*.DotSettings.user
