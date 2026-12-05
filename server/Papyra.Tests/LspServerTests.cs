@@ -156,7 +156,7 @@ public sealed class LspServerTests {
         outputStream.Position = 0;
         var reader = new JsonRpcTransport(outputStream, Stream.Null);
 
-        using var _init = await reader.ReadMessageAsync();
+        using var _ = await reader.ReadMessageAsync();
         using var firstDiag = await reader.ReadMessageAsync();
         Assert.Equal(4,
             firstDiag!.RootElement.GetProperty("params").GetProperty("diagnostics")[0].GetProperty("severity")

@@ -1,3 +1,5 @@
+// ReSharper disable NotAccessedPositionalProperty.Global
+
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Papyra.Core.Text;

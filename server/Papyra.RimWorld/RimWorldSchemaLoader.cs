@@ -203,7 +203,6 @@ public static class RimWorldSchemaLoader {
                     FullName = type.FullName,
                     BaseTypeName = type.BaseType?.Name,
                     AssemblyName = type.Module.Assembly.Name.Name,
-                    IsFromMod = isMod,
                     Kind = SchemaTypeKind.Opaque,
                     Description = "Uses custom XML loader (`LoadDataFromXmlCustom`)."
                 };
@@ -217,7 +216,6 @@ public static class RimWorldSchemaLoader {
                 FullName = type.FullName,
                 BaseTypeName = type.BaseType is { FullName: not "System.Object" } ? type.BaseType.Name : null,
                 AssemblyName = type.Module.Assembly.Name.Name,
-                IsFromMod = isMod,
                 Kind = SchemaTypeKind.Object,
                 CaseInsensitiveFields = HasAttributeInHierarchy(type, CaseInsensitiveAttrName)
             };

@@ -31,7 +31,7 @@ public static partial class RimWorldLocator {
         return new RimWorldEnvironment(rimWorldRoot, baseAssembly, gameVersion, modAssemblies);
     }
 
-    public static string? FindBaseAssembly(string? configuredPath, out string? rimWorldRoot) {
+    private static string? FindBaseAssembly(string? configuredPath, out string? rimWorldRoot) {
         rimWorldRoot = null;
 
         if (!string.IsNullOrWhiteSpace(configuredPath)) {
@@ -47,7 +47,7 @@ public static partial class RimWorldLocator {
         return null;
     }
 
-    public static IReadOnlyList<string> FindWorkspaceModAssemblies(string workspaceRoot, string? gameMajorMinor) {
+    private static IReadOnlyList<string> FindWorkspaceModAssemblies(string workspaceRoot, string? gameMajorMinor) {
         if (!Directory.Exists(workspaceRoot)) return [];
 
         var results = new List<string>();

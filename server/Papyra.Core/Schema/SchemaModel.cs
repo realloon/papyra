@@ -17,11 +17,10 @@ public sealed class SchemaType {
     public string? FullName { get; init; }
     public string? BaseTypeName { get; init; }
     public string? AssemblyName { get; init; }
-    public bool IsFromMod { get; init; }
     public required SchemaTypeKind Kind { get; init; }
     public string? Description { get; init; }
-    public SchemaType? ItemType { get; init; }
-    public string ItemElementName { get; init; } = "li";
+    public SchemaType? ItemType { get; private init; }
+    public string ItemElementName { get; private init; } = "li";
     public Dictionary<string, SchemaField> Fields { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, SchemaField> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> IgnoredElements { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -115,7 +114,7 @@ public sealed class SchemaRegistry {
     }
 
     public SchemaType? ResolveType(string name) =>
-        _typesByName.TryGetValue(name, out var type) ? type : null;
+        _typesByName.GetValueOrDefault(name);
 
     public static SchemaRegistry EmptyDefs() => new() {
         RootElementName = "Defs",

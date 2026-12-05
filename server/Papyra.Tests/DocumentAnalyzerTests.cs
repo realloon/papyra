@@ -85,7 +85,7 @@ public sealed class DocumentAnalyzerTests {
         var hover = _analyzer.Hover(doc, doc.Source.GetPosition(offset));
 
         Assert.NotNull(hover);
-        Assert.Contains("int stackLimit", hover!.Markdown);
+        Assert.Contains("int stackLimit", hover.Markdown);
         Assert.Contains("Default: `1`", hover.Markdown);
     }
 
