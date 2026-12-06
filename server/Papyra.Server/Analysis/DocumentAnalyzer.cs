@@ -40,6 +40,7 @@ public enum CompletionKind {
     Class = 7,
     Property = 10,
     Keyword = 14,
+    Reference = 18,
     EnumMember = 20
 }
 
@@ -161,23 +162,49 @@ public sealed class DocumentAnalyzer(
 
         var offset = document.Source.GetOffset(position);
         var element = document.FindElementAt(offset);
-        if (element is null || !IsTopLevelDef(element)) return null;
+        if (element is null) return null;
 
-        var parentAttr = GetAttribute(element, "ParentName");
-        if (parentAttr is not null &&
-            !string.IsNullOrWhiteSpace(parentAttr.Value) &&
-            parentAttr.FullSpan.ContainsInclusive(offset)) {
-            var target = inheritanceIndex.FindByName(parentAttr.Value);
-            return target is not null ? new DefinitionResult(target.Uri, target.NameRange) : null;
+        if (IsTopLevelDef(element)) {
+            var parentAttr = GetAttribute(element, "ParentName");
+            if (parentAttr is not null &&
+                !string.IsNullOrWhiteSpace(parentAttr.Value) &&
+                parentAttr.FullSpan.ContainsInclusive(offset)) {
+                var target = inheritanceIndex.FindByName(parentAttr.Value);
+                return target is not null ? new DefinitionResult(target.Uri, target.NameRange) : null;
+            }
+
+            // Clicking on a Mod-registered `Name="..."` returns its own location so VS Code triggers Peek References
+            var nameAttr = GetAttribute(element, "Name");
+            if (nameAttr is not null &&
+                !string.IsNullOrWhiteSpace(nameAttr.Value) &&
+                nameAttr.FullSpan.ContainsInclusive(offset)) {
+                var self = inheritanceIndex.FindByName(nameAttr.Value);
+                return self is { IsFromMod: true } ? new DefinitionResult(self.Uri, self.NameRange) : null;
+            }
+
+            return null;
         }
 
-        // Clicking on a Mod-registered `Name="..."` returns its own location so VS Code triggers Peek References
-        var nameAttr = GetAttribute(element, "Name");
-        if (nameAttr is not null &&
-            !string.IsNullOrWhiteSpace(nameAttr.Value) &&
-            nameAttr.FullSpan.ContainsInclusive(offset)) {
-            var self = inheritanceIndex.FindByName(nameAttr.Value);
-            return self is { IsFromMod: true } ? new DefinitionResult(self.Uri, self.NameRange) : null;
+        // Clicking on `<defName>Foo</defName>` of a Mod Def returns itself so VS Code triggers Peek References
+        if (IsDefNameElement(element) &&
+            element.InnerTextSpan is { } defNameSpan &&
+            defNameSpan.ContainsInclusive(offset) &&
+            !string.IsNullOrWhiteSpace(element.InnerText)) {
+            var defTagName = element.Parent!.Name;
+            var self = inheritanceIndex.FindDef(element.InnerText, new HashSet<string>(StringComparer.Ordinal) { defTagName });
+            return self is { IsFromMod: true } ? new DefinitionResult(self.Uri, self.DefNameRange) : null;
+        }
+
+        // Clicking on a DefRef element's value (e.g. `<workSkill>Crafting</workSkill>` or `<li>CWF_Workbench</li>`)
+        if (element.InnerTextSpan is { } valSpan &&
+            valSpan.ContainsInclusive(offset) &&
+            !string.IsNullOrWhiteSpace(element.InnerText)) {
+            var resolved = ResolveElementSchema(element);
+            if (resolved is { Type.Kind: SchemaTypeKind.DefRef } r) {
+                var compatibleTags = GetAssignableDefTags(r.Type);
+                var target = inheritanceIndex.FindDef(element.InnerText, compatibleTags);
+                return target is not null ? new DefinitionResult(target.Uri, target.DefNameRange) : null;
+            }
         }
 
         return null;
@@ -191,8 +218,19 @@ public sealed class DocumentAnalyzer(
 
         var offset = document.Source.GetOffset(position);
         var element = document.FindElementAt(offset);
-        if (element is null || !IsTopLevelDef(element)) return [];
+        if (element is null) return [];
 
+        if (IsTopLevelDef(element)) {
+            return FindParentNameReferences(element, offset, includeDeclaration);
+        }
+
+        return FindDefNameReferences(element, offset, includeDeclaration);
+    }
+
+    private IReadOnlyList<DefinitionResult> FindParentNameReferences(
+        XmlElement element,
+        int offset,
+        bool includeDeclaration) {
         string? targetName = null;
         var nameAttr = GetAttribute(element, "Name");
         if (nameAttr is not null &&
@@ -210,7 +248,7 @@ public sealed class DocumentAnalyzer(
 
         if (targetName is null) return [];
 
-        var target = inheritanceIndex.FindByName(targetName);
+        var target = inheritanceIndex!.FindByName(targetName);
         if (target is not { IsFromMod: true }) {
             return [];
         }
@@ -220,7 +258,48 @@ public sealed class DocumentAnalyzer(
             results.Add(new DefinitionResult(target.Uri, target.NameRange));
         }
 
-        foreach (var reference in inheritanceIndex.FindReferences(targetName)
+        foreach (var reference in inheritanceIndex.FindParentReferences(targetName)
+                     .OrderBy(r => r.Uri, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(r => r.Range.Start.Line)
+                     .ThenBy(r => r.Range.Start.Character)) {
+            results.Add(new DefinitionResult(reference.Uri, reference.Range));
+        }
+
+        return results;
+    }
+
+    private IReadOnlyList<DefinitionResult> FindDefNameReferences(
+        XmlElement element,
+        int offset,
+        bool includeDeclaration) {
+        if (element.InnerTextSpan is not { } valSpan ||
+            !valSpan.ContainsInclusive(offset) ||
+            string.IsNullOrWhiteSpace(element.InnerText)) {
+            return [];
+        }
+
+        DefEntry? target = null;
+        if (IsDefNameElement(element)) {
+            var defTagName = element.Parent!.Name;
+            target = inheritanceIndex!.FindDef(element.InnerText, new HashSet<string>(StringComparer.Ordinal) { defTagName });
+        } else {
+            var resolved = ResolveElementSchema(element);
+            if (resolved is { Type.Kind: SchemaTypeKind.DefRef } r) {
+                target = inheritanceIndex!.FindDef(element.InnerText, GetAssignableDefTags(r.Type));
+            }
+        }
+
+        if (target is not { IsFromMod: true }) {
+            return [];
+        }
+
+        var compatibleExpectedTags = GetCompatibleDefTagNames(target.DefTagName);
+        var results = new List<DefinitionResult>();
+        if (includeDeclaration) {
+            results.Add(new DefinitionResult(target.Uri, target.DefNameRange));
+        }
+
+        foreach (var reference in inheritanceIndex!.FindDefReferences(target.DefName, compatibleExpectedTags)
                      .OrderBy(r => r.Uri, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(r => r.Range.Start.Line)
                      .ThenBy(r => r.Range.Start.Character)) {
@@ -242,6 +321,28 @@ public sealed class DocumentAnalyzer(
                 !string.IsNullOrWhiteSpace(parentAttr.Value) &&
                 parentAttr.FullSpan.ContainsInclusive(offset)) {
                 return BuildParentNameHover(element, parentAttr);
+            }
+        }
+
+        // Hover on DefRef value text (e.g. `<li>CWF_Workbench</li>` or `<workSkill>Crafting</workSkill>`)
+        if (inheritanceIndex is not null &&
+            element.InnerTextSpan is { } valueSpan &&
+            valueSpan.ContainsInclusive(offset) &&
+            !string.IsNullOrWhiteSpace(element.InnerText)) {
+            var valueSchema = ResolveElementSchema(element);
+            if (valueSchema is { Type.Kind: SchemaTypeKind.DefRef } vr) {
+                var targetDef = inheritanceIndex.FindDef(element.InnerText, GetAssignableDefTags(vr.Type));
+                if (targetDef is not null) {
+                    var hoverLines = new List<string> {
+                        $"**{targetDef.DefName}** (`{targetDef.DefTagName}` · {targetDef.SourceLabel})"
+                    };
+                    if (targetDef.Label is not null) {
+                        hoverLines.Add($"Label: `{targetDef.Label}`");
+                    }
+                    var lineNum = targetDef.DefNameRange.Start.Line + 1;
+                    hoverLines.Add($"Defined in `{Path.GetFileName(targetDef.FilePath)}:{lineNum}`");
+                    return new HoverResult(string.Join("\n\n", hoverLines), valueSpan);
+                }
             }
         }
 
@@ -363,6 +464,10 @@ public sealed class DocumentAnalyzer(
                 return type.EnumValues
                     .Select(v => new CompletionCandidate(v, CompletionKind.EnumMember, type.Name, null))
                     .ToArray();
+            }
+
+            if (type.Kind == SchemaTypeKind.DefRef && inheritanceIndex is not null && !hasLeadingLt) {
+                return GetDefRefValueCompletions(type);
             }
 
             if (type.Kind is SchemaTypeKind.Object or SchemaTypeKind.List) {
@@ -488,6 +593,40 @@ public sealed class DocumentAnalyzer(
         return results;
     }
 
+    private IReadOnlyList<CompletionCandidate> GetDefRefValueCompletions(SchemaType defRefType) {
+        var compatibleTags = GetAssignableDefTags(defRefType);
+        return inheritanceIndex!.GetDefsByCompatibleTags(compatibleTags)
+            .OrderBy(d => d.IsFromMod ? 0 : 1)
+            .ThenBy(d => d.DefName, StringComparer.Ordinal)
+            .Select(d => {
+                var detail = $"{d.DefTagName} ({d.SourceLabel})";
+                var doc = d.Label is not null
+                    ? $"{d.Label} · `{Path.GetFileName(d.FilePath)}`"
+                    : $"Defined in `{Path.GetFileName(d.FilePath)}`";
+                var sortPrefix = d.IsFromMod ? "0_" : "1_";
+
+                return new CompletionCandidate(
+                    d.DefName,
+                    CompletionKind.Reference,
+                    detail,
+                    doc,
+                    InsertText: d.DefName,
+                    IsSnippet: false,
+                    SortText: sortPrefix + d.DefName);
+            })
+            .ToArray();
+    }
+
+    private HashSet<string> GetAssignableDefTags(SchemaType defRefType) {
+        var tags = new HashSet<string>(StringComparer.Ordinal) { defRefType.Name };
+        if (!string.IsNullOrWhiteSpace(defRefType.FullName)) {
+            foreach (var sub in schema.FindSubclasses(defRefType.FullName)) {
+                tags.Add(sub.XmlName);
+            }
+        }
+        return tags;
+    }
+
     private IReadOnlyList<CompletionCandidate> GetClassAttributeCompletions(XmlElement element) {
         var declared = ResolveElementSchema(element, applyTargetClassOverride: false);
         var baseFullName = declared?.Type.FullName;
@@ -581,7 +720,8 @@ public sealed class DocumentAnalyzer(
                 parentType.ItemType.Name,
                 $"List item of type `{parentType.ItemType.Name}`.",
                 InsertText: snippet,
-                IsSnippet: true));
+                IsSnippet: true,
+                TriggerSuggest: parentType.ItemType.Kind is SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.DefRef));
             return results;
         }
 
@@ -630,7 +770,8 @@ public sealed class DocumentAnalyzer(
                 field.Description ?? field.Type.Description,
                 InsertText: snippet,
                 IsSnippet: true,
-                SortText: sortPrefix + field.Name));
+                SortText: sortPrefix + field.Name,
+                TriggerSuggest: !isRootDefs && field.Type.Kind is SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.DefRef));
         }
 
         return results;
@@ -931,6 +1072,11 @@ public sealed class DocumentAnalyzer(
         element.Parent is not null &&
         element.Parent.Parent is null &&
         element.Parent.Name == schema.RootElementName;
+
+    private bool IsDefNameElement(XmlElement element) =>
+        element.Name == "defName" &&
+        element.Parent is not null &&
+        IsTopLevelDef(element.Parent);
 
     private bool TryGetDefAndObjectPath(
         XmlElement element,

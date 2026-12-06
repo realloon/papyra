@@ -309,6 +309,10 @@ public sealed class InheritanceTests {
                       <drawSize>0.8</drawSize>
                     </graphicData>
                   </ThingDef>
+                  <ThingDef>
+                    <defName>ConcreteTest</defName>
+                    <label>concrete label</label>
+                  </ThingDef>
                 </Defs>
                 """);
 
@@ -319,13 +323,17 @@ public sealed class InheritanceTests {
             Assert.False(cold.UsedVanillaCache);
             Assert.Equal(1, cold.VanillaNamedDefCount);
 
-            // 2. Warm load -> hits cache and preserves nested scalar values
+            // 2. Warm load -> hits cache and preserves nested scalar values & defNames
             var warm = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
             Assert.True(warm.UsedVanillaCache);
             Assert.Equal(1, warm.VanillaNamedDefCount);
+            Assert.Equal(1, warm.VanillaDefCount);
             var cachedBase = warm.FindByName("BaseTest");
             Assert.NotNull(cachedBase);
             Assert.Equal("Core", cachedBase.SourceLabel);
+            var cachedDef = warm.FindDef("ConcreteTest", new HashSet<string> { "ThingDef" });
+            Assert.NotNull(cachedDef);
+            Assert.Equal("concrete label", cachedDef.Label);
 
             var childDoc = XmlParser.Parse("<Defs><ThingDef ParentName=\"BaseTest\"><graphicData><drawSize>0.8</drawSize></graphicData></ThingDef></Defs>");
             var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: warm);
@@ -353,5 +361,88 @@ public sealed class InheritanceTests {
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void SupportsDefRefCompletionHoverDefinitionAndModDefNameReferences() {
+        var schema = TestSchemas.CreateMinimalDefs();
+        var index = new DefInheritanceIndex();
+        index.AttachSchema(schema);
+
+        const string coreSkillsXml = """
+            <Defs>
+              <SkillDef>
+                <defName>Crafting</defName>
+                <label>crafting</label>
+              </SkillDef>
+            </Defs>
+            """;
+        index.UpdateDocument("file:///core/Skills.xml", XmlParser.Parse(coreSkillsXml), isFromMod: false, sourceLabel: "Core");
+
+        const string modDefsXml = """
+            <Defs>
+              <SkillDef>
+                <defName>Mod_Gunsmithing</defName>
+                <label>gunsmithing</label>
+              </SkillDef>
+              <ThingDef>
+                <defName>Mod_Workbench</defName>
+                <label>weapon bench</label>
+              </ThingDef>
+            </Defs>
+            """;
+        var modDefsDoc = XmlParser.Parse(modDefsXml);
+        index.UpdateDocument("file:///mod/Defs/Bench.xml", modDefsDoc, isFromMod: true, sourceLabel: "Mod");
+
+        const string itemXml = """
+            <Defs>
+              <ThingDef>
+                <defName>Mod_Rifle</defName>
+                <workSkill>Crafting</workSkill>
+                <recipeUsers>
+                  <li>Mod_Workbench</li>
+                </recipeUsers>
+              </ThingDef>
+            </Defs>
+            """;
+        var itemDoc = XmlParser.Parse(itemXml);
+        index.UpdateDocument("file:///mod/Defs/Item.xml", itemDoc, isFromMod: true, sourceLabel: "Mod");
+
+        var analyzer = new DocumentAnalyzer(schema, inheritanceIndex: index);
+
+        // 1. DefRef completion inside <workSkill> returns only SkillDefs, Mod first
+        var skillOffset = itemXml.IndexOf("Crafting", StringComparison.Ordinal);
+        var skillItems = analyzer.Complete(itemDoc, itemDoc.Source.GetPosition(skillOffset));
+        Assert.Contains(skillItems, i => i.Label == "Mod_Gunsmithing");
+        Assert.Contains(skillItems, i => i.Label == "Crafting");
+        Assert.DoesNotContain(skillItems, i => i.Label == "Mod_Workbench");
+        Assert.True(
+            string.CompareOrdinal(
+                skillItems.Single(i => i.Label == "Mod_Gunsmithing").SortText,
+                skillItems.Single(i => i.Label == "Crafting").SortText) < 0);
+
+        // 2. DefRef Hover and GoToDefinition on <workSkill>Crafting</workSkill>
+        var hover = analyzer.Hover(itemDoc, itemDoc.Source.GetPosition(skillOffset + 2));
+        Assert.NotNull(hover);
+        Assert.Contains("Crafting", hover.Markdown);
+        Assert.Contains("SkillDef", hover.Markdown);
+        Assert.Contains("crafting", hover.Markdown);
+
+        var defJump = analyzer.GoToDefinition(itemDoc, itemDoc.Source.GetPosition(skillOffset + 2));
+        Assert.NotNull(defJump);
+        Assert.Equal("file:///core/Skills.xml", defJump.Uri);
+
+        // 3. Mod <defName> FindReferences & self-definition Peek trigger on Mod_Workbench
+        var benchDefOffset = modDefsXml.IndexOf("Mod_Workbench", StringComparison.Ordinal) + 3;
+        var selfDef = analyzer.GoToDefinition(modDefsDoc, modDefsDoc.Source.GetPosition(benchDefOffset));
+        Assert.NotNull(selfDef);
+        Assert.Equal("file:///mod/Defs/Bench.xml", selfDef.Uri);
+
+        var benchRefs = analyzer.FindReferences(modDefsDoc, modDefsDoc.Source.GetPosition(benchDefOffset), includeDeclaration: false);
+        var refLoc = Assert.Single(benchRefs);
+        Assert.Equal("file:///mod/Defs/Item.xml", refLoc.Uri);
+
+        // 4. Vanilla DefRef (Crafting) does not return partial references
+        Assert.Empty(analyzer.FindReferences(itemDoc, itemDoc.Source.GetPosition(skillOffset + 2)));
     }
 }

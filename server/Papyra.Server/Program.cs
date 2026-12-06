@@ -24,7 +24,7 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
     loadedResults.Add(result);
     lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
 
-    var inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
+    var inheritance = DefInheritanceIndex.Load(env, workspaceRoot, schema: result.Schema);
 
     var modNames = env.ModAssemblyPaths.Count > 0
         ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
@@ -34,7 +34,7 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
     Console.Error.WriteLine(
         $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
         $"DLLs in {result.Elapsed.TotalMilliseconds:F0}ms ({result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}], {result.IndexedTypeCount} lazy types); " +
-        $"XML inheritance in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla/DLC bases [{xmlSource}], {inheritance.ModNamedDefCount} mod bases).");
+        $"XML in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla bases, {inheritance.VanillaDefCount} vanilla defNames [{xmlSource}]; {inheritance.ModNamedDefCount} mod bases, {inheritance.ModDefCount} mod defNames).");
 
     return new DocumentAnalyzer(result.Schema, inheritanceIndex: inheritance);
 }

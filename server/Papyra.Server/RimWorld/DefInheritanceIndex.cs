@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using Papyra.Server.Schema;
 using Papyra.Server.Text;
 using Papyra.Server.Xml;
 
@@ -18,6 +19,16 @@ public sealed record NamedDefEntry(
     TextRange NameRange,
     XmlElement Element);
 
+public sealed record DefEntry(
+    string DefName,
+    string DefTagName,
+    string? Label,
+    bool IsFromMod,
+    string SourceLabel,
+    string Uri,
+    string FilePath,
+    TextRange DefNameRange);
+
 public sealed record InheritedFieldValue(
     string Value,
     string SourceName,
@@ -25,6 +36,12 @@ public sealed record InheritedFieldValue(
 
 public sealed record ParentReference(
     string ParentName,
+    string Uri,
+    TextRange Range);
+
+public sealed record DefReference(
+    string DefName,
+    string ExpectedDefTagName,
     string Uri,
     TextRange Range);
 
@@ -39,19 +56,32 @@ public sealed partial class DefInheritanceIndex {
     private readonly Dictionary<string, List<NamedDefEntry>> _byUri = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ParentReference>> _refsByParentName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ParentReference>> _refsByUri = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, List<DefEntry>> _defsByDefName = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DefEntry>> _defsByTagName = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DefEntry>> _defsByUri = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DefReference>> _defRefsByDefName = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DefReference>> _defRefsByUri = new(StringComparer.Ordinal);
+
     private string? _rimWorldDataDir;
+    private SchemaRegistry? _schema;
 
     public int VanillaNamedDefCount { get; private set; }
     public int ModNamedDefCount { get; private set; }
+    public int VanillaDefCount { get; private set; }
+    public int ModDefCount { get; private set; }
     public bool UsedVanillaCache { get; private set; }
     public TimeSpan LoadElapsed { get; private set; }
+
+    public void AttachSchema(SchemaRegistry schema) => _schema = schema;
 
     public static DefInheritanceIndex Load(
         RimWorldEnvironment env,
         string? workspaceRoot,
-        string? cacheDirectory = null) {
+        string? cacheDirectory = null,
+        SchemaRegistry? schema = null) {
         var sw = Stopwatch.StartNew();
-        var index = new DefInheritanceIndex();
+        var index = new DefInheritanceIndex { _schema = schema };
 
         // 1. Vanilla Core + official DLCs under RimWorldRoot/Data/*/Defs (cached by Version.txt + expansion list)
         var dataDir = Path.Combine(env.RimWorldRoot, "Data");
@@ -69,11 +99,16 @@ public sealed partial class DefInheritanceIndex {
         var cacheKey = VanillaXmlCache.BuildCacheKey(env.RimWorldRoot, expansionNames);
         var cacheFilePath = VanillaXmlCache.GetCacheFilePath(effectiveCacheDir, env.RimWorldRoot);
 
-        if (VanillaXmlCache.TryRead(cacheFilePath, cacheKey, out var cachedVanillaEntries)) {
+        if (VanillaXmlCache.TryRead(cacheFilePath, cacheKey, out var cachedNamed, out var cachedDefs)) {
             index.UsedVanillaCache = true;
-            foreach (var entry in cachedVanillaEntries) {
-                index.AddEntry(entry);
+            foreach (var entry in cachedNamed) {
+                index.AddNamedEntry(entry);
                 index.VanillaNamedDefCount++;
+            }
+
+            foreach (var def in cachedDefs) {
+                index.AddDefEntry(def);
+                index.VanillaDefCount++;
             }
         } else {
             var vanillaTargets = new List<(string FilePath, bool IsMod, string SourceLabel)>();
@@ -83,14 +118,19 @@ public sealed partial class DefInheritanceIndex {
                 CollectXmlFiles(defsDir, isMod: false, sourceLabel, vanillaTargets);
             }
 
-            var parsedVanilla = ParseFilesInParallel(vanillaTargets, extractRefs: false).Defs;
-            foreach (var entry in parsedVanilla) {
-                index.AddEntry(entry);
+            var parsed = ParseFilesInParallel(vanillaTargets, extractRefs: false, schema: null);
+            foreach (var entry in parsed.NamedDefs) {
+                index.AddNamedEntry(entry);
                 index.VanillaNamedDefCount++;
             }
 
-            if (parsedVanilla.Count > 0) {
-                VanillaXmlCache.TryWrite(cacheFilePath, cacheKey, parsedVanilla);
+            foreach (var def in parsed.Defs) {
+                index.AddDefEntry(def);
+                index.VanillaDefCount++;
+            }
+
+            if (parsed.NamedDefs.Count > 0 || parsed.Defs.Count > 0) {
+                VanillaXmlCache.TryWrite(cacheFilePath, cacheKey, parsed.NamedDefs, parsed.Defs);
             }
         }
 
@@ -109,53 +149,29 @@ public sealed partial class DefInheritanceIndex {
             CollectModDefsDir(Path.Combine(workspaceRoot, "Defs"));
             CollectModDefsDir(Path.Combine(workspaceRoot, "Common", "Defs"));
 
-            var (modDefs, modRefs) = ParseFilesInParallel(modTargets, extractRefs: true);
-            foreach (var entry in modDefs) {
-                index.AddEntry(entry);
+            var parsed = ParseFilesInParallel(modTargets, extractRefs: true, schema);
+            foreach (var entry in parsed.NamedDefs) {
+                index.AddNamedEntry(entry);
                 index.ModNamedDefCount++;
             }
 
-            foreach (var reference in modRefs) {
-                index.AddReference(reference);
+            foreach (var def in parsed.Defs) {
+                index.AddDefEntry(def);
+                index.ModDefCount++;
+            }
+
+            foreach (var reference in parsed.ParentRefs) {
+                index.AddParentReference(reference);
+            }
+
+            foreach (var defRef in parsed.DefRefs) {
+                index.AddDefReference(defRef);
             }
         }
 
         sw.Stop();
         index.LoadElapsed = sw.Elapsed;
         return index;
-    }
-
-    private static (List<NamedDefEntry> Defs, List<ParentReference> Refs) ParseFilesInParallel(
-        List<(string FilePath, bool IsMod, string SourceLabel)> targets,
-        bool extractRefs) {
-        var extractedDefs = new ConcurrentBag<NamedDefEntry>();
-        var extractedRefs = new ConcurrentBag<ParentReference>();
-
-        Parallel.ForEach(targets, target => {
-            try {
-                var text = File.ReadAllText(target.FilePath);
-                // Note: "ParentName=" also contains "Name=" as a substring, so this pre-filter covers both.
-                if (!text.Contains("Name=", StringComparison.Ordinal)) {
-                    return;
-                }
-
-                var doc = XmlParser.Parse(text);
-                var uri = new Uri(target.FilePath).AbsoluteUri;
-                foreach (var entry in ExtractNamedDefs(doc, uri, target.FilePath, target.IsMod, target.SourceLabel)) {
-                    extractedDefs.Add(entry);
-                }
-
-                if (extractRefs) {
-                    foreach (var reference in ExtractParentReferences(doc, uri)) {
-                        extractedRefs.Add(reference);
-                    }
-                }
-            } catch {
-                // Skip unreadable XML files gracefully
-            }
-        });
-
-        return (extractedDefs.ToList(), extractedRefs.ToList());
     }
 
     public bool UpdateDocument(string uri, XmlDocument document, bool isFromMod = true, string sourceLabel = "Mod") {
@@ -168,8 +184,11 @@ public sealed partial class DefInheritanceIndex {
             return false;
         }
 
+        UpdateDocumentDefs(uri, document, filePath, isFromMod, sourceLabel);
+
         if (isFromMod) {
-            UpdateDocumentReferences(uri, document);
+            UpdateDocumentParentReferences(uri, document);
+            UpdateDocumentDefReferences(uri, document);
         }
 
         var newEntries = ExtractNamedDefs(document, uri, filePath, isFromMod, sourceLabel).ToList();
@@ -181,35 +200,34 @@ public sealed partial class DefInheritanceIndex {
 
         if (hadOld && oldEntries is not null) {
             foreach (var old in oldEntries) {
-                RemoveEntry(old);
+                RemoveNamedEntry(old);
             }
             _byUri.Remove(uri);
         }
 
         foreach (var entry in newEntries) {
-            AddEntry(entry);
+            AddNamedEntry(entry);
         }
 
         return true;
     }
 
     public bool RemoveDocument(string uri) {
-        RemoveDocumentReferences(uri);
+        RemoveDocumentParentReferences(uri);
+        RemoveDocumentDefReferences(uri);
+        RemoveDocumentDefs(uri);
 
         if (!_byUri.TryGetValue(uri, out var oldEntries) || oldEntries.Count == 0) {
             return false;
         }
 
         foreach (var old in oldEntries) {
-            RemoveEntry(old);
+            RemoveNamedEntry(old);
         }
 
         _byUri.Remove(uri);
         return true;
     }
-
-    public IReadOnlyList<ParentReference> FindReferences(string parentName) =>
-        _refsByParentName.TryGetValue(parentName, out var list) ? list : [];
 
     public NamedDefEntry? FindByName(string name) {
         if (!_byName.TryGetValue(name, out var list) || list.Count == 0) {
@@ -225,6 +243,55 @@ public sealed partial class DefInheritanceIndex {
             if (list.Count == 0) continue;
             yield return list.FirstOrDefault(e => e.IsFromMod) ?? list[0];
         }
+    }
+
+    public IReadOnlyList<ParentReference> FindParentReferences(string parentName) =>
+        _refsByParentName.TryGetValue(parentName, out var list) ? list : [];
+
+    public DefEntry? FindDef(string defName, IReadOnlySet<string> compatibleDefTagNames) {
+        if (!_defsByDefName.TryGetValue(defName, out var list) || list.Count == 0) {
+            return null;
+        }
+
+        DefEntry? fallback = null;
+        foreach (var entry in list) {
+            if (!compatibleDefTagNames.Contains(entry.DefTagName)) continue;
+            if (entry.IsFromMod) return entry;
+            fallback ??= entry;
+        }
+
+        return fallback;
+    }
+
+    public IEnumerable<DefEntry> GetDefsByCompatibleTags(IReadOnlySet<string> compatibleDefTagNames) {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // Emit Mod entries first so they win over shadowed vanilla defNames
+        foreach (var tagName in compatibleDefTagNames) {
+            if (!_defsByTagName.TryGetValue(tagName, out var list)) continue;
+            foreach (var entry in list) {
+                if (entry.IsFromMod && seen.Add(entry.DefName)) {
+                    yield return entry;
+                }
+            }
+        }
+
+        foreach (var tagName in compatibleDefTagNames) {
+            if (!_defsByTagName.TryGetValue(tagName, out var list)) continue;
+            foreach (var entry in list) {
+                if (!entry.IsFromMod && seen.Add(entry.DefName)) {
+                    yield return entry;
+                }
+            }
+        }
+    }
+
+    public IReadOnlyList<DefReference> FindDefReferences(string defName, IReadOnlySet<string> compatibleExpectedTags) {
+        if (!_defRefsByDefName.TryGetValue(defName, out var list) || list.Count == 0) {
+            return [];
+        }
+
+        return list.Where(r => compatibleExpectedTags.Contains(r.ExpectedDefTagName)).ToArray();
     }
 
     public ParentChainResolution ResolveParentChain(XmlElement defElement) {
@@ -336,6 +403,59 @@ public sealed partial class DefInheritanceIndex {
         return null;
     }
 
+    private static (List<NamedDefEntry> NamedDefs, List<DefEntry> Defs, List<ParentReference> ParentRefs, List<DefReference> DefRefs)
+        ParseFilesInParallel(
+            List<(string FilePath, bool IsMod, string SourceLabel)> targets,
+            bool extractRefs,
+            SchemaRegistry? schema) {
+        var extractedNamed = new ConcurrentBag<NamedDefEntry>();
+        var extractedDefs = new ConcurrentBag<DefEntry>();
+        var extractedParentRefs = new ConcurrentBag<ParentReference>();
+        var parsedModDocs = extractRefs && schema is not null
+            ? new ConcurrentBag<(string Uri, XmlDocument Doc)>()
+            : null;
+
+        Parallel.ForEach(targets, target => {
+            try {
+                var text = File.ReadAllText(target.FilePath);
+                if (!text.Contains("Name=", StringComparison.Ordinal) &&
+                    !text.Contains("<defName>", StringComparison.Ordinal)) {
+                    return;
+                }
+
+                var doc = XmlParser.Parse(text);
+                var uri = new Uri(target.FilePath).AbsoluteUri;
+                foreach (var entry in ExtractNamedDefs(doc, uri, target.FilePath, target.IsMod, target.SourceLabel)) {
+                    extractedNamed.Add(entry);
+                }
+
+                foreach (var def in ExtractDefs(doc, uri, target.FilePath, target.IsMod, target.SourceLabel)) {
+                    extractedDefs.Add(def);
+                }
+
+                if (extractRefs) {
+                    foreach (var reference in ExtractParentReferences(doc, uri)) {
+                        extractedParentRefs.Add(reference);
+                    }
+
+                    parsedModDocs?.Add((uri, doc));
+                }
+            } catch {
+                // Skip unreadable XML files gracefully
+            }
+        });
+
+        // Walk schema-driven DefRef extraction sequentially since LazySchemaIndex is single-threaded
+        var extractedDefRefs = new List<DefReference>();
+        if (parsedModDocs is not null && schema is not null) {
+            foreach (var (uri, doc) in parsedModDocs) {
+                extractedDefRefs.AddRange(ExtractDefReferences(doc, uri, schema));
+            }
+        }
+
+        return (extractedNamed.ToList(), extractedDefs.ToList(), extractedParentRefs.ToList(), extractedDefRefs);
+    }
+
     private static XmlElement? FindDescendantAlongPath(
         XmlElement root,
         IReadOnlyList<string> fieldNames,
@@ -366,7 +486,7 @@ public sealed partial class DefInheritanceIndex {
         return current;
     }
 
-    private void AddEntry(NamedDefEntry entry) {
+    private void AddNamedEntry(NamedDefEntry entry) {
         if (!_byName.TryGetValue(entry.Name, out var nameList)) {
             nameList = [];
             _byName[entry.Name] = nameList;
@@ -380,7 +500,7 @@ public sealed partial class DefInheritanceIndex {
         uriList.Add(entry);
     }
 
-    private void RemoveEntry(NamedDefEntry entry) {
+    private void RemoveNamedEntry(NamedDefEntry entry) {
         if (_byName.TryGetValue(entry.Name, out var list)) {
             list.Remove(entry);
             if (list.Count == 0) {
@@ -389,15 +509,60 @@ public sealed partial class DefInheritanceIndex {
         }
     }
 
-    private void UpdateDocumentReferences(string uri, XmlDocument document) {
-        RemoveDocumentReferences(uri);
-
-        foreach (var reference in ExtractParentReferences(document, uri)) {
-            AddReference(reference);
+    private void UpdateDocumentDefs(string uri, XmlDocument document, string filePath, bool isFromMod, string sourceLabel) {
+        RemoveDocumentDefs(uri);
+        foreach (var def in ExtractDefs(document, uri, filePath, isFromMod, sourceLabel)) {
+            AddDefEntry(def);
         }
     }
 
-    private void RemoveDocumentReferences(string uri) {
+    private void RemoveDocumentDefs(string uri) {
+        if (!_defsByUri.TryGetValue(uri, out var oldDefs)) return;
+
+        foreach (var old in oldDefs) {
+            if (_defsByDefName.TryGetValue(old.DefName, out var byName)) {
+                byName.Remove(old);
+                if (byName.Count == 0) _defsByDefName.Remove(old.DefName);
+            }
+
+            if (_defsByTagName.TryGetValue(old.DefTagName, out var byTag)) {
+                byTag.Remove(old);
+                if (byTag.Count == 0) _defsByTagName.Remove(old.DefTagName);
+            }
+        }
+
+        _defsByUri.Remove(uri);
+    }
+
+    private void AddDefEntry(DefEntry def) {
+        if (!_defsByDefName.TryGetValue(def.DefName, out var byName)) {
+            byName = [];
+            _defsByDefName[def.DefName] = byName;
+        }
+        byName.Add(def);
+
+        if (!_defsByTagName.TryGetValue(def.DefTagName, out var byTag)) {
+            byTag = [];
+            _defsByTagName[def.DefTagName] = byTag;
+        }
+        byTag.Add(def);
+
+        if (!_defsByUri.TryGetValue(def.Uri, out var byUri)) {
+            byUri = [];
+            _defsByUri[def.Uri] = byUri;
+        }
+        byUri.Add(def);
+    }
+
+    private void UpdateDocumentParentReferences(string uri, XmlDocument document) {
+        RemoveDocumentParentReferences(uri);
+
+        foreach (var reference in ExtractParentReferences(document, uri)) {
+            AddParentReference(reference);
+        }
+    }
+
+    private void RemoveDocumentParentReferences(string uri) {
         if (!_refsByUri.TryGetValue(uri, out var oldRefs)) return;
 
         foreach (var old in oldRefs) {
@@ -412,7 +577,7 @@ public sealed partial class DefInheritanceIndex {
         _refsByUri.Remove(uri);
     }
 
-    private void AddReference(ParentReference reference) {
+    private void AddParentReference(ParentReference reference) {
         if (!_refsByParentName.TryGetValue(reference.ParentName, out var byName)) {
             byName = [];
             _refsByParentName[reference.ParentName] = byName;
@@ -426,21 +591,42 @@ public sealed partial class DefInheritanceIndex {
         byUri.Add(reference);
     }
 
-    private static IEnumerable<ParentReference> ExtractParentReferences(XmlDocument doc, string uri) {
-        var root = doc.Root;
-        if (root is null || root.Name != "Defs") yield break;
+    private void UpdateDocumentDefReferences(string uri, XmlDocument document) {
+        RemoveDocumentDefReferences(uri);
+        if (_schema is null) return;
 
-        foreach (var defElement in root.Children) {
-            if (!defElement.IsOpenTagComplete || string.IsNullOrEmpty(defElement.Name)) continue;
-
-            var parentAttr = GetAttr(defElement, "ParentName");
-            if (parentAttr is null || string.IsNullOrWhiteSpace(parentAttr.Value)) continue;
-
-            yield return new ParentReference(
-                parentAttr.Value,
-                uri,
-                doc.Source.GetRange(parentAttr.ValueSpan ?? parentAttr.FullSpan));
+        foreach (var reference in ExtractDefReferences(document, uri, _schema)) {
+            AddDefReference(reference);
         }
+    }
+
+    private void RemoveDocumentDefReferences(string uri) {
+        if (!_defRefsByUri.TryGetValue(uri, out var oldRefs)) return;
+
+        foreach (var old in oldRefs) {
+            if (_defRefsByDefName.TryGetValue(old.DefName, out var list)) {
+                list.Remove(old);
+                if (list.Count == 0) {
+                    _defRefsByDefName.Remove(old.DefName);
+                }
+            }
+        }
+
+        _defRefsByUri.Remove(uri);
+    }
+
+    private void AddDefReference(DefReference reference) {
+        if (!_defRefsByDefName.TryGetValue(reference.DefName, out var byName)) {
+            byName = [];
+            _defRefsByDefName[reference.DefName] = byName;
+        }
+        byName.Add(reference);
+
+        if (!_defRefsByUri.TryGetValue(reference.Uri, out var byUri)) {
+            byUri = [];
+            _defRefsByUri[reference.Uri] = byUri;
+        }
+        byUri.Add(reference);
     }
 
     private static IEnumerable<NamedDefEntry> ExtractNamedDefs(
@@ -472,6 +658,116 @@ public sealed partial class DefInheritanceIndex {
                 FilePath: filePath,
                 NameRange: doc.Source.GetRange(nameAttr.ValueSpan ?? nameAttr.FullSpan),
                 Element: defElement);
+        }
+    }
+
+    private static IEnumerable<DefEntry> ExtractDefs(
+        XmlDocument doc,
+        string uri,
+        string filePath,
+        bool isFromMod,
+        string sourceLabel) {
+        var root = doc.Root;
+        if (root is null || root.Name != "Defs") yield break;
+
+        foreach (var defElement in root.Children) {
+            if (!defElement.IsOpenTagComplete || string.IsNullOrEmpty(defElement.Name)) continue;
+
+            var isAbstract = string.Equals(GetAttrValue(defElement, "Abstract"), "true", StringComparison.OrdinalIgnoreCase);
+            if (isAbstract) continue;
+
+            XmlElement? defNameElem = null;
+            XmlElement? labelElem = null;
+            foreach (var child in defElement.Children) {
+                if (!child.IsOpenTagComplete) continue;
+                if (defNameElem is null && child.Name == "defName") defNameElem = child;
+                else if (labelElem is null && child.Name == "label") labelElem = child;
+            }
+
+            if (defNameElem is null || string.IsNullOrWhiteSpace(defNameElem.InnerText)) continue;
+
+            yield return new DefEntry(
+                DefName: defNameElem.InnerText,
+                DefTagName: defElement.Name,
+                Label: string.IsNullOrWhiteSpace(labelElem?.InnerText) ? null : labelElem.InnerText,
+                IsFromMod: isFromMod,
+                SourceLabel: sourceLabel,
+                Uri: uri,
+                FilePath: filePath,
+                DefNameRange: doc.Source.GetRange(defNameElem.InnerTextSpan ?? defNameElem.NameSpan));
+        }
+    }
+
+    private static IEnumerable<ParentReference> ExtractParentReferences(XmlDocument doc, string uri) {
+        var root = doc.Root;
+        if (root is null || root.Name != "Defs") yield break;
+
+        foreach (var defElement in root.Children) {
+            if (!defElement.IsOpenTagComplete || string.IsNullOrEmpty(defElement.Name)) continue;
+
+            var parentAttr = GetAttr(defElement, "ParentName");
+            if (parentAttr is null || string.IsNullOrWhiteSpace(parentAttr.Value)) continue;
+
+            yield return new ParentReference(
+                parentAttr.Value,
+                uri,
+                doc.Source.GetRange(parentAttr.ValueSpan ?? parentAttr.FullSpan));
+        }
+    }
+
+    private static IEnumerable<DefReference> ExtractDefReferences(XmlDocument doc, string uri, SchemaRegistry schema) {
+        var root = doc.Root;
+        if (root is null || root.Name != schema.RootElementName) yield break;
+
+        var results = new List<DefReference>();
+        CollectDefReferencesRecursive(root, schema.RootType, doc, uri, schema, results);
+        foreach (var item in results) {
+            yield return item;
+        }
+    }
+
+    private static void CollectDefReferencesRecursive(
+        XmlElement element,
+        SchemaType declaredType,
+        XmlDocument doc,
+        string uri,
+        SchemaRegistry schema,
+        List<DefReference> results) {
+        if (!element.IsOpenTagComplete) return;
+
+        var effectiveType = declaredType;
+        var classAttr = GetAttr(element, "Class");
+        if (classAttr is not null && !string.IsNullOrWhiteSpace(classAttr.Value)) {
+            effectiveType = schema.ResolveType(classAttr.Value) ?? SchemaType.Opaque(classAttr.Value);
+        }
+
+        switch (effectiveType.Kind) {
+            case SchemaTypeKind.DefRef:
+                if (element.Children.Count == 0 && !element.IsSelfClosing &&
+                    !string.IsNullOrWhiteSpace(element.InnerText)) {
+                    results.Add(new DefReference(
+                        element.InnerText,
+                        effectiveType.Name,
+                        uri,
+                        doc.Source.GetRange(element.InnerTextSpan ?? element.NameSpan)));
+                }
+                break;
+
+            case SchemaTypeKind.Object:
+                foreach (var child in element.Children) {
+                    if (!child.IsOpenTagComplete || string.IsNullOrEmpty(child.Name)) continue;
+                    if (effectiveType.TryResolveField(child.Name, out var childField, out _)) {
+                        CollectDefReferencesRecursive(child, childField.Type, doc, uri, schema, results);
+                    }
+                }
+                break;
+
+            case SchemaTypeKind.List when effectiveType.ItemType is not null && effectiveType.ItemType.Kind != SchemaTypeKind.Opaque:
+                foreach (var child in element.Children) {
+                    if (!child.IsOpenTagComplete || child.Name != effectiveType.ItemElementName) continue;
+                    CollectDefReferencesRecursive(child, effectiveType.ItemType, doc, uri, schema, results);
+                }
+                break;
         }
     }
 

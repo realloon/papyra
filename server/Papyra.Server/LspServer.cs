@@ -406,6 +406,7 @@ public sealed class LspServer {
         if (shouldReloadDlls && _schemaReloader is not null) {
             var reloadedSchema = _schemaReloader(_rimworldPath, _workspaceRoot);
             if (reloadedSchema is not null) {
+                _analyzer.InheritanceIndex?.AttachSchema(reloadedSchema);
                 _analyzer = new DocumentAnalyzer(reloadedSchema, _analyzer.Options, _analyzer.InheritanceIndex);
                 shouldRepublish = true;
             }
