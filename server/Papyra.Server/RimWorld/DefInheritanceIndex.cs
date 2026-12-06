@@ -43,45 +43,94 @@ public sealed partial class DefInheritanceIndex {
 
     public int VanillaNamedDefCount { get; private set; }
     public int ModNamedDefCount { get; private set; }
+    public bool UsedVanillaCache { get; private set; }
     public TimeSpan LoadElapsed { get; private set; }
 
-    public static DefInheritanceIndex Load(RimWorldEnvironment env, string? workspaceRoot) {
+    public static DefInheritanceIndex Load(
+        RimWorldEnvironment env,
+        string? workspaceRoot,
+        string? cacheDirectory = null) {
         var sw = Stopwatch.StartNew();
         var index = new DefInheritanceIndex();
 
-        var targets = new List<(string FilePath, bool IsMod, string SourceLabel)>();
-
-        // 1. Vanilla Core + official DLCs under RimWorldRoot/Data/*/Defs
+        // 1. Vanilla Core + official DLCs under RimWorldRoot/Data/*/Defs (cached by Version.txt + expansion list)
         var dataDir = Path.Combine(env.RimWorldRoot, "Data");
         index._rimWorldDataDir = Path.GetFullPath(dataDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (Directory.Exists(dataDir)) {
-            var expansionDirs = Directory.EnumerateDirectories(dataDir)
-                .OrderBy(d => Path.GetFileName(d).Equals("Core", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase);
 
+        var expansionDirs = Directory.Exists(dataDir)
+            ? Directory.EnumerateDirectories(dataDir)
+                .OrderBy(d => Path.GetFileName(d).Equals("Core", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [];
+
+        var expansionNames = expansionDirs.Select(Path.GetFileName).OfType<string>().ToArray();
+        var effectiveCacheDir = cacheDirectory ?? VanillaXmlCache.GetDefaultCacheDirectory();
+        var cacheKey = VanillaXmlCache.BuildCacheKey(env.RimWorldRoot, expansionNames);
+        var cacheFilePath = VanillaXmlCache.GetCacheFilePath(effectiveCacheDir, env.RimWorldRoot);
+
+        if (VanillaXmlCache.TryRead(cacheFilePath, cacheKey, out var cachedVanillaEntries)) {
+            index.UsedVanillaCache = true;
+            foreach (var entry in cachedVanillaEntries) {
+                index.AddEntry(entry);
+                index.VanillaNamedDefCount++;
+            }
+        } else {
+            var vanillaTargets = new List<(string FilePath, bool IsMod, string SourceLabel)>();
             foreach (var expDir in expansionDirs) {
                 var sourceLabel = Path.GetFileName(expDir);
                 var defsDir = Path.Combine(expDir, "Defs");
-                CollectXmlFiles(defsDir, isMod: false, sourceLabel, targets);
+                CollectXmlFiles(defsDir, isMod: false, sourceLabel, vanillaTargets);
+            }
+
+            var parsedVanilla = ParseFilesInParallel(vanillaTargets, extractRefs: false).Defs;
+            foreach (var entry in parsedVanilla) {
+                index.AddEntry(entry);
+                index.VanillaNamedDefCount++;
+            }
+
+            if (parsedVanilla.Count > 0) {
+                VanillaXmlCache.TryWrite(cacheFilePath, cacheKey, parsedVanilla);
             }
         }
 
-        // 2. Current workspace Mod Defs
+        // 2. Current workspace Mod Defs (always parsed fresh — small and frequently edited)
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot)) {
+            var modTargets = new List<(string FilePath, bool IsMod, string SourceLabel)>();
             var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             void CollectModDefsDir(string? dir) {
                 if (dir is not null && seenDirs.Add(dir)) {
-                    CollectXmlFiles(dir, isMod: true, "Mod", targets);
+                    CollectXmlFiles(dir, isMod: true, "Mod", modTargets);
                 }
             }
 
             CollectModDefsDir(FindBestVersionedDefsDir(workspaceRoot, env.GameVersion));
             CollectModDefsDir(Path.Combine(workspaceRoot, "Defs"));
             CollectModDefsDir(Path.Combine(workspaceRoot, "Common", "Defs"));
+
+            var (modDefs, modRefs) = ParseFilesInParallel(modTargets, extractRefs: true);
+            foreach (var entry in modDefs) {
+                index.AddEntry(entry);
+                index.ModNamedDefCount++;
+            }
+
+            foreach (var reference in modRefs) {
+                index.AddReference(reference);
+            }
         }
 
+        sw.Stop();
+        index.LoadElapsed = sw.Elapsed;
+        return index;
+    }
+
+    private static (List<NamedDefEntry> Defs, List<ParentReference> Refs) ParseFilesInParallel(
+        List<(string FilePath, bool IsMod, string SourceLabel)> targets,
+        bool extractRefs) {
         var extractedDefs = new ConcurrentBag<NamedDefEntry>();
         var extractedRefs = new ConcurrentBag<ParentReference>();
+
         Parallel.ForEach(targets, target => {
             try {
                 var text = File.ReadAllText(target.FilePath);
@@ -96,7 +145,7 @@ public sealed partial class DefInheritanceIndex {
                     extractedDefs.Add(entry);
                 }
 
-                if (target.IsMod) {
+                if (extractRefs) {
                     foreach (var reference in ExtractParentReferences(doc, uri)) {
                         extractedRefs.Add(reference);
                     }
@@ -106,19 +155,7 @@ public sealed partial class DefInheritanceIndex {
             }
         });
 
-        foreach (var entry in extractedDefs) {
-            index.AddEntry(entry);
-            if (entry.IsFromMod) index.ModNamedDefCount++;
-            else index.VanillaNamedDefCount++;
-        }
-
-        foreach (var reference in extractedRefs) {
-            index.AddReference(reference);
-        }
-
-        sw.Stop();
-        index.LoadElapsed = sw.Elapsed;
-        return index;
+        return (extractedDefs.ToList(), extractedRefs.ToList());
     }
 
     public bool UpdateDocument(string uri, XmlDocument document, bool isFromMod = true, string sourceLabel = "Mod") {

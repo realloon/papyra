@@ -290,4 +290,68 @@ public sealed class InheritanceTests {
         Assert.Contains(liAttrs, i => i.Label == "Inherit");
         Assert.DoesNotContain(liAttrs, i => i.Label == "ParentName");
     }
+
+    [Fact]
+    public void CachesVanillaXmlByVersionAndExpansionsAndInvalidatesOnChange() {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"papyra-cache-test-{Guid.NewGuid():N}");
+        var fakeRimWorld = Path.Combine(tempRoot, "RimWorld");
+        var coreDefs = Path.Combine(fakeRimWorld, "Data", "Core", "Defs");
+        var cacheDir = Path.Combine(tempRoot, "Cache");
+        Directory.CreateDirectory(coreDefs);
+
+        try {
+            File.WriteAllText(Path.Combine(fakeRimWorld, "Version.txt"), "1.7.5000 rev100");
+            File.WriteAllText(Path.Combine(coreDefs, "Base.xml"), """
+                <Defs>
+                  <ThingDef Name="BaseTest" Abstract="True">
+                    <stackLimit>50</stackLimit>
+                    <graphicData>
+                      <drawSize>0.8</drawSize>
+                    </graphicData>
+                  </ThingDef>
+                </Defs>
+                """);
+
+            var env = new RimWorldEnvironment(fakeRimWorld, Path.Combine(fakeRimWorld, "Assembly-CSharp.dll"), "1.7", []);
+
+            // 1. Cold load -> parses XML and writes cache
+            var cold = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(cold.UsedVanillaCache);
+            Assert.Equal(1, cold.VanillaNamedDefCount);
+
+            // 2. Warm load -> hits cache and preserves nested scalar values
+            var warm = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.True(warm.UsedVanillaCache);
+            Assert.Equal(1, warm.VanillaNamedDefCount);
+            var cachedBase = warm.FindByName("BaseTest");
+            Assert.NotNull(cachedBase);
+            Assert.Equal("Core", cachedBase.SourceLabel);
+
+            var childDoc = XmlParser.Parse("<Defs><ThingDef ParentName=\"BaseTest\"><graphicData><drawSize>0.8</drawSize></graphicData></ThingDef></Defs>");
+            var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: warm);
+            Assert.Contains(analyzer.Diagnose(childDoc), d => d.Code == "PAP021" && d.Message.Contains("drawSize"));
+
+            // 3. Updating Version.txt invalidates cache
+            File.WriteAllText(Path.Combine(fakeRimWorld, "Version.txt"), "1.7.5028 rev893");
+            var afterVersionBump = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(afterVersionBump.UsedVanillaCache);
+
+            // 4. Adding a DLC folder under Data/ invalidates cache
+            Directory.CreateDirectory(Path.Combine(fakeRimWorld, "Data", "Royalty", "Defs"));
+            var afterDlcAdded = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(afterDlcAdded.UsedVanillaCache);
+
+            // 5. Corrupt cache file gracefully falls back to parsing
+            foreach (var bin in Directory.EnumerateFiles(cacheDir, "*.bin")) {
+                File.WriteAllText(bin, "corrupted garbage");
+            }
+            var afterCorrupt = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(afterCorrupt.UsedVanillaCache);
+            Assert.Equal(1, afterCorrupt.VanillaNamedDefCount);
+        } finally {
+            if (Directory.Exists(tempRoot)) {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

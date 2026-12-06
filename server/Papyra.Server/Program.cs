@@ -30,10 +30,11 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
         ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
         : "none";
 
+    var xmlSource = inheritance.UsedVanillaCache ? "cached" : "parsed";
     Console.Error.WriteLine(
         $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
         $"DLLs in {result.Elapsed.TotalMilliseconds:F0}ms ({result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}], {result.IndexedTypeCount} lazy types); " +
-        $"XML inheritance in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla/DLC bases, {inheritance.ModNamedDefCount} mod bases).");
+        $"XML inheritance in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla/DLC bases [{xmlSource}], {inheritance.ModNamedDefCount} mod bases).");
 
     return new DocumentAnalyzer(result.Schema, inheritanceIndex: inheritance);
 }
