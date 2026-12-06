@@ -87,7 +87,7 @@ public sealed class LspServer {
                     },
                     serverInfo = new {
                         name = "Papyra",
-                        version = "0.2.0"
+                        version = "0.3.0"
                     }
                 }, ct);
                 break;
