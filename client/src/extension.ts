@@ -32,12 +32,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     args: [serverDll],
   };
 
+  const dllWatcher = vscode.workspace.createFileSystemWatcher("**/Assemblies/*.dll");
+  const xmlWatcher = vscode.workspace.createFileSystemWatcher("**/Defs/**/*.xml");
+  context.subscriptions.push(dllWatcher, xmlWatcher);
+
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "xml" }],
     outputChannelName: "Papyra Language Server",
     initializationOptions: {
       rimworldPath,
       redundantDefaultSeverity,
+    },
+    synchronize: {
+      fileEvents: [dllWatcher, xmlWatcher],
     },
   };
 

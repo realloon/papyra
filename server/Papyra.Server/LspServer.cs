@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
+using Papyra.Server.Schema;
 using Papyra.Server.Xml;
 
 namespace Papyra.Server;
@@ -8,8 +9,10 @@ namespace Papyra.Server;
 public sealed class LspServer {
     private readonly JsonRpcTransport _transport;
     private readonly Func<string?, string?, DocumentAnalyzer>? _analyzerFactory;
+    private readonly Func<string?, string?, SchemaRegistry?>? _schemaReloader;
     private DocumentAnalyzer _analyzer;
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
+    private string? _rimworldPath;
     private string? _workspaceRoot;
     private bool _shutdownRequested;
 
@@ -21,10 +24,12 @@ public sealed class LspServer {
     public LspServer(
         JsonRpcTransport transport,
         DocumentAnalyzer fallbackAnalyzer,
-        Func<string?, string?, DocumentAnalyzer> analyzerFactory) {
+        Func<string?, string?, DocumentAnalyzer> analyzerFactory,
+        Func<string?, string?, SchemaRegistry?>? schemaReloader = null) {
         _transport = transport;
         _analyzer = fallbackAnalyzer;
         _analyzerFactory = analyzerFactory;
+        _schemaReloader = schemaReloader;
     }
 
     public async Task<int> RunAsync(CancellationToken ct = default) {
@@ -99,6 +104,11 @@ public sealed class LspServer {
             case "workspace/didChangeConfiguration": {
                 ApplyConfiguration(@params);
                 await RepublishAllOpenDocumentsAsync(ct);
+                break;
+            }
+
+            case "workspace/didChangeWatchedFiles": {
+                await HandleWatchedFilesChangedAsync(@params, ct);
                 break;
             }
 
@@ -294,6 +304,7 @@ public sealed class LspServer {
             }
         }
 
+        _rimworldPath = rimworldPath;
         _workspaceRoot = workspaceRoot;
         if (_analyzerFactory is not null) {
             _analyzer = _analyzerFactory(rimworldPath, workspaceRoot);
@@ -345,6 +356,64 @@ public sealed class LspServer {
         return Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile
             ? parsed.LocalPath
             : uri;
+    }
+
+    private async Task HandleWatchedFilesChangedAsync(JsonElement @params, CancellationToken ct) {
+        if (@params.ValueKind != JsonValueKind.Object ||
+            !@params.TryGetProperty("changes", out var changes) ||
+            changes.ValueKind != JsonValueKind.Array) {
+            return;
+        }
+
+        var shouldReloadDlls = false;
+        var shouldRepublish = false;
+        var index = _analyzer.InheritanceIndex;
+
+        foreach (var change in changes.EnumerateArray()) {
+            if (!change.TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String) {
+                continue;
+            }
+
+            var uri = uriProp.GetString()!;
+            if (!IsInsideWorkspace(uri)) continue;
+
+            var changeType = change.TryGetProperty("type", out var typeProp) ? typeProp.GetInt32() : 2;
+            var localPath = UriToLocalPath(uri);
+            if (localPath is null) continue;
+
+            if (localPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) {
+                shouldReloadDlls = true;
+            } else if (index is not null && localPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) {
+                if (changeType == 3) {
+                    // File deleted on disk
+                    if (index.RemoveDocument(uri)) {
+                        shouldRepublish = true;
+                    }
+                } else if (!_documents.ContainsKey(uri) && File.Exists(localPath)) {
+                    // External creation or modification of an unopened Def XML
+                    try {
+                        var doc = XmlParser.Parse(await File.ReadAllTextAsync(localPath, ct));
+                        if (index.UpdateDocument(uri, doc)) {
+                            shouldRepublish = true;
+                        }
+                    } catch {
+                        // Ignore transient read errors
+                    }
+                }
+            }
+        }
+
+        if (shouldReloadDlls && _schemaReloader is not null) {
+            var reloadedSchema = _schemaReloader(_rimworldPath, _workspaceRoot);
+            if (reloadedSchema is not null) {
+                _analyzer = new DocumentAnalyzer(reloadedSchema, _analyzer.Options, _analyzer.InheritanceIndex);
+                shouldRepublish = true;
+            }
+        }
+
+        if (shouldRepublish) {
+            await RepublishAllOpenDocumentsAsync(ct);
+        }
     }
 
     private async Task UpdateAndPublishAsync(string uri, string text, CancellationToken ct) {

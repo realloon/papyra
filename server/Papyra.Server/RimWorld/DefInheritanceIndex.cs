@@ -156,6 +156,21 @@ public sealed partial class DefInheritanceIndex {
         return true;
     }
 
+    public bool RemoveDocument(string uri) {
+        RemoveDocumentReferences(uri);
+
+        if (!_byUri.TryGetValue(uri, out var oldEntries) || oldEntries.Count == 0) {
+            return false;
+        }
+
+        foreach (var old in oldEntries) {
+            RemoveEntry(old);
+        }
+
+        _byUri.Remove(uri);
+        return true;
+    }
+
     public IReadOnlyList<ParentReference> FindReferences(string parentName) =>
         _refsByParentName.TryGetValue(parentName, out var list) ? list : [];
 
@@ -338,21 +353,26 @@ public sealed partial class DefInheritanceIndex {
     }
 
     private void UpdateDocumentReferences(string uri, XmlDocument document) {
-        if (_refsByUri.TryGetValue(uri, out var oldRefs)) {
-            foreach (var old in oldRefs) {
-                if (_refsByParentName.TryGetValue(old.ParentName, out var list)) {
-                    list.Remove(old);
-                    if (list.Count == 0) {
-                        _refsByParentName.Remove(old.ParentName);
-                    }
-                }
-            }
-            _refsByUri.Remove(uri);
-        }
+        RemoveDocumentReferences(uri);
 
         foreach (var reference in ExtractParentReferences(document, uri)) {
             AddReference(reference);
         }
+    }
+
+    private void RemoveDocumentReferences(string uri) {
+        if (!_refsByUri.TryGetValue(uri, out var oldRefs)) return;
+
+        foreach (var old in oldRefs) {
+            if (_refsByParentName.TryGetValue(old.ParentName, out var list)) {
+                list.Remove(old);
+                if (list.Count == 0) {
+                    _refsByParentName.Remove(old.ParentName);
+                }
+            }
+        }
+
+        _refsByUri.Remove(uri);
     }
 
     private void AddReference(ParentReference reference) {

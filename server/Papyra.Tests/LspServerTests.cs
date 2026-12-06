@@ -3,6 +3,9 @@ using System.Text.Json;
 using Papyra.Server;
 using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
+using Papyra.Server.RimWorld;
+using Papyra.Server.Schema;
+using Papyra.Server.Xml;
 using Xunit;
 
 namespace Papyra.Tests;
@@ -166,6 +169,95 @@ public sealed class LspServerTests {
         Assert.Equal(2,
             secondDiag!.RootElement.GetProperty("params").GetProperty("diagnostics")[0].GetProperty("severity")
                 .GetInt32()); // Warning
+    }
+
+    [Fact]
+    public async Task HotReloadsSchemaOnModDllChangeAndUpdatesOnExternalXmlDelete() {
+        var inputStream = new MemoryStream();
+        var outputStream = new MemoryStream();
+
+        var initialSchema = TestSchemas.CreateMinimalDefs();
+        var updatedSchema = TestSchemas.CreateMinimalDefs();
+        updatedSchema.RootType.Fields["ThingDef"].Type.WithField("newModField", SchemaType.Int);
+
+        var inheritance = new DefInheritanceIndex();
+        inheritance.UpdateDocument(
+            "file:///mod/Defs/Base.xml",
+            XmlParser.Parse("<Defs><ThingDef Name=\"ModBase\" Abstract=\"True\"><stackLimit>10</stackLimit></ThingDef></Defs>"));
+
+        const string childXml = "<Defs><ThingDef ParentName=\"ModBase\"><stackLimit>10</stackLimit><newModField>42</newModField></ThingDef></Defs>";
+
+        WriteFrame(inputStream, new {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new { rootUri = "file:///mod" }
+        });
+        WriteFrame(inputStream, new { jsonrpc = "2.0", method = "initialized", @params = new { } });
+        WriteFrame(inputStream, new {
+            jsonrpc = "2.0",
+            method = "textDocument/didOpen",
+            @params = new {
+                textDocument = new { uri = "file:///mod/Defs/Child.xml", languageId = "xml", version = 1, text = childXml }
+            }
+        });
+        WriteFrame(inputStream, new {
+            jsonrpc = "2.0",
+            method = "workspace/didChangeWatchedFiles",
+            @params = new {
+                changes = new[] {
+                    new { uri = "file:///mod/Assemblies/MyMod.dll", type = 2 }
+                }
+            }
+        });
+        WriteFrame(inputStream, new {
+            jsonrpc = "2.0",
+            method = "workspace/didChangeWatchedFiles",
+            @params = new {
+                changes = new[] {
+                    new { uri = "file:///mod/Defs/Base.xml", type = 3 }
+                }
+            }
+        });
+        WriteFrame(inputStream, new { jsonrpc = "2.0", id = 2, method = "shutdown" });
+        WriteFrame(inputStream, new { jsonrpc = "2.0", method = "exit" });
+
+        inputStream.Position = 0;
+
+        var transport = new JsonRpcTransport(inputStream, outputStream);
+        var initialAnalyzer = new DocumentAnalyzer(initialSchema, inheritanceIndex: inheritance);
+        var server = new LspServer(
+            transport,
+            initialAnalyzer,
+            (_, _) => initialAnalyzer,
+            (_, _) => updatedSchema);
+
+        Assert.Equal(0, await server.RunAsync());
+
+        outputStream.Position = 0;
+        var reader = new JsonRpcTransport(outputStream, Stream.Null);
+
+        using var _ = await reader.ReadMessageAsync();
+
+        // 1. Initial open: newModField is unknown (PAP011), stackLimit=10 is redundant inherited (PAP021)
+        using var diag1 = await reader.ReadMessageAsync();
+        var codes1 = diag1!.RootElement.GetProperty("params").GetProperty("diagnostics")
+            .EnumerateArray().Select(d => d.GetProperty("code").GetString()).ToList();
+        Assert.Contains("PAP011", codes1);
+        Assert.Contains("PAP021", codes1);
+
+        // 2. After Mod DLL hot-reload: PAP011 disappears, inheritance index preserved so PAP021 remains!
+        using var diag2 = await reader.ReadMessageAsync();
+        var codes2 = diag2!.RootElement.GetProperty("params").GetProperty("diagnostics")
+            .EnumerateArray().Select(d => d.GetProperty("code").GetString()).ToList();
+        Assert.DoesNotContain("PAP011", codes2);
+        Assert.Contains("PAP021", codes2);
+
+        // 3. After external Base.xml deletion: ModBase removed, PAP021 clears
+        using var diag3 = await reader.ReadMessageAsync();
+        var codes3 = diag3!.RootElement.GetProperty("params").GetProperty("diagnostics")
+            .EnumerateArray().Select(d => d.GetProperty("code").GetString()).ToList();
+        Assert.Empty(codes3);
     }
 
     private static void WriteFrame(Stream stream, object payload) {
