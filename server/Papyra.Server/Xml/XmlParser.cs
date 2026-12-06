@@ -120,10 +120,13 @@ public static class XmlParser {
                 return;
             }
 
-            // Incomplete open tag (e.g. user is mid-typing `<st` before `</ThingDef>`)
+            // Incomplete open tag (e.g. user is mid-typing `<ThingDef ` or `<st` before `</ThingDef>`)
             var incompleteEnd = element.Attributes.Count > 0
                 ? element.Attributes[^1].FullSpan.End
                 : nameEnd;
+            while (incompleteEnd < text.Length && text[incompleteEnd] is ' ' or '\t') {
+                incompleteEnd++;
+            }
             element.OpenTagSpan = new TextSpan(tagStart, incompleteEnd);
             element.ContentStartOffset = incompleteEnd;
             element.ContentEndOffset = incompleteEnd;
@@ -153,7 +156,7 @@ public static class XmlParser {
 
                 SkipWhitespace();
                 var attrValue = "";
-                var valueSpan = new TextSpan(_pos, _pos);
+                TextSpan? valueSpan = null;
 
                 if (_pos < text.Length && text[_pos] == '=') {
                     _pos++;

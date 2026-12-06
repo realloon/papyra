@@ -10,6 +10,7 @@ public sealed class LspServer {
     private readonly Func<string?, string?, DocumentAnalyzer>? _analyzerFactory;
     private DocumentAnalyzer _analyzer;
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
+    private string? _workspaceRoot;
     private bool _shutdownRequested;
 
     public LspServer(JsonRpcTransport transport, DocumentAnalyzer analyzer) {
@@ -75,8 +76,10 @@ public sealed class LspServer {
                             change = 1 // Full
                         },
                         hoverProvider = true,
+                        definitionProvider = true,
+                        referencesProvider = true,
                         completionProvider = new {
-                            triggerCharacters = new[] { "<" }
+                            triggerCharacters = new[] { "<", "\"", " " }
                         },
                         codeActionProvider = new {
                             codeActionKinds = new[] { "quickfix" }
@@ -131,6 +134,42 @@ public sealed class LspServer {
                 var uri = @params.GetProperty("textDocument").GetProperty("uri").GetString()!;
                 _documents.Remove(uri);
                 await PublishDiagnosticsAsync(uri, [], ct);
+                ReloadClosedDocumentIntoIndex(uri);
+                break;
+            }
+
+            case "textDocument/definition": {
+                var uri = @params.GetProperty("textDocument").GetProperty("uri").GetString()!;
+                var pos = ReadPosition(@params.GetProperty("position"));
+                LspLocation? result = null;
+
+                if (_documents.TryGetValue(uri, out var doc)) {
+                    var def = _analyzer.GoToDefinition(doc, pos.ToCore());
+                    if (def is not null) {
+                        result = new LspLocation(def.Uri, LspRange.FromCore(def.TargetRange));
+                    }
+                }
+
+                await SendResultAsync(id, result, ct);
+                break;
+            }
+
+            case "textDocument/references": {
+                var uri = @params.GetProperty("textDocument").GetProperty("uri").GetString()!;
+                var pos = ReadPosition(@params.GetProperty("position"));
+                var includeDeclaration =
+                    !@params.TryGetProperty("context", out var ctx) ||
+                    !ctx.TryGetProperty("includeDeclaration", out var incProp) ||
+                    incProp.GetBoolean();
+
+                var locations = new List<LspLocation>();
+                if (_documents.TryGetValue(uri, out var doc)) {
+                    foreach (var reference in _analyzer.FindReferences(doc, pos.ToCore(), includeDeclaration)) {
+                        locations.Add(new LspLocation(reference.Uri, LspRange.FromCore(reference.TargetRange)));
+                    }
+                }
+
+                await SendResultAsync(id, locations, ct);
                 break;
             }
 
@@ -168,7 +207,10 @@ public sealed class LspServer {
                                 : null,
                             candidate.InsertText,
                             candidate.IsSnippet ? 2 : 1,
-                            candidate.SortText));
+                            candidate.SortText,
+                            candidate.TriggerSuggest
+                                ? new LspCommand("Trigger Suggest", "editor.action.triggerSuggest")
+                                : null));
                     }
                 }
 
@@ -252,6 +294,7 @@ public sealed class LspServer {
             }
         }
 
+        _workspaceRoot = workspaceRoot;
         if (_analyzerFactory is not null) {
             _analyzer = _analyzerFactory(rimworldPath, workspaceRoot);
         }
@@ -308,11 +351,42 @@ public sealed class LspServer {
         var doc = XmlParser.Parse(text);
         _documents[uri] = doc;
 
+        var namedDefsChanged = IsInsideWorkspace(uri) &&
+            (_analyzer.InheritanceIndex?.UpdateDocument(uri, doc) ?? false);
+        if (namedDefsChanged) {
+            await RepublishAllOpenDocumentsAsync(ct);
+            return;
+        }
+
         var diagnostics = _analyzer.Diagnose(doc)
             .Select(d => ToLspDiagnostic(doc, d))
             .ToArray();
 
         await PublishDiagnosticsAsync(uri, diagnostics, ct);
+    }
+
+    private void ReloadClosedDocumentIntoIndex(string uri) {
+        var index = _analyzer.InheritanceIndex;
+        if (index is null || !IsInsideWorkspace(uri)) return;
+
+        var localPath = UriToLocalPath(uri);
+        if (localPath is not null && File.Exists(localPath)) {
+            try {
+                var diskDoc = XmlParser.Parse(File.ReadAllText(localPath));
+                index.UpdateDocument(uri, diskDoc);
+            } catch {
+                // Ignore disk read errors on close
+            }
+        }
+    }
+
+    private bool IsInsideWorkspace(string uri) {
+        if (string.IsNullOrWhiteSpace(_workspaceRoot)) return true;
+        var localPath = UriToLocalPath(uri);
+        if (localPath is null) return false;
+        var fullRoot = Path.GetFullPath(_workspaceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var fullPath = Path.GetFullPath(localPath);
+        return fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
     }
 
     private static LspDiagnostic ToLspDiagnostic(XmlDocument doc, AnalysisDiagnostic d) =>

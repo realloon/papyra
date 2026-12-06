@@ -80,10 +80,6 @@ export async function deactivate(): Promise<void> {
 
 function resolveServerDll(context: vscode.ExtensionContext): string | undefined {
   const bundled = path.join(context.extensionPath, "server", "Papyra.Server.dll");
-  if (fs.existsSync(bundled)) {
-    return bundled;
-  }
-
   const devBuild = path.resolve(
     context.extensionPath,
     "..",
@@ -94,11 +90,13 @@ function resolveServerDll(context: vscode.ExtensionContext): string | undefined 
     "net10.0",
     "Papyra.Server.dll"
   );
-  if (fs.existsSync(devBuild)) {
-    return devBuild;
-  }
 
-  return undefined;
+  const candidates =
+    context.extensionMode === vscode.ExtensionMode.Development
+      ? [devBuild, bundled]
+      : [bundled, devBuild];
+
+  return candidates.find((p) => fs.existsSync(p));
 }
 
 function resolveDotnetPath(configuredDotnet: string): string {

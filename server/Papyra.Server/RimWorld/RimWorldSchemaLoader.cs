@@ -122,6 +122,8 @@ public static class RimWorldSchemaLoader {
         private readonly Dictionary<string, bool> _isDefCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _objectCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _enumCache = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<SubclassCandidate>> _subclassesCache =
+            new(StringComparer.Ordinal);
 
         public LazySchemaIndex(List<(ModuleDefinition Module, bool IsMod)> modules) {
             foreach (var (module, isMod) in modules) {
@@ -145,7 +147,7 @@ public static class RimWorldSchemaLoader {
                 AllowRepeatableChildren = true
             };
 
-            var registry = new SchemaRegistry(ResolveByXmlName) {
+            var registry = new SchemaRegistry(ResolveByXmlName, FindConcreteSubclasses) {
                 RootElementName = "Defs",
                 RootType = rootDefsType,
                 IgnoreUnrecognizedRoots = true
@@ -176,6 +178,42 @@ public static class RimWorldSchemaLoader {
             }
 
             return (registry, vanillaDefs, modDefs, _typesByFullName.Count);
+        }
+
+        private IReadOnlyList<SubclassCandidate> FindConcreteSubclasses(string baseFullName) {
+            if (_subclassesCache.TryGetValue(baseFullName, out var cached)) {
+                return cached;
+            }
+
+            var results = new List<SubclassCandidate>();
+            foreach (var (type, isMod) in _typesByFullName.Values) {
+                if (type.IsAbstract || type.IsInterface || type.HasGenericParameters) continue;
+                if (!IsAssignableTo(type, baseFullName)) continue;
+
+                results.Add(new SubclassCandidate(
+                    GetXmlTagName(type),
+                    type.BaseType is { FullName: not "System.Object" } ? type.BaseType.Name : null,
+                    type.Module.Assembly.Name.Name,
+                    isMod));
+            }
+
+            results.Sort((a, b) => {
+                var modCmp = (a.IsFromMod ? 0 : 1).CompareTo(b.IsFromMod ? 0 : 1);
+                return modCmp != 0 ? modCmp : string.CompareOrdinal(a.XmlName, b.XmlName);
+            });
+
+            _subclassesCache[baseFullName] = results;
+            return results;
+        }
+
+        private bool IsAssignableTo(TypeDefinition type, string targetFullName) {
+            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveType(cur.BaseType)) {
+                if (cur.FullName == targetFullName) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private SchemaType? ResolveByXmlName(string name) {

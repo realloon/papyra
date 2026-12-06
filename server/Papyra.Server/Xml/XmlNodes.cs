@@ -6,7 +6,7 @@ public sealed record XmlAttribute(
     string Name,
     TextSpan NameSpan,
     string Value,
-    TextSpan ValueSpan,
+    TextSpan? ValueSpan,
     TextSpan FullSpan);
 
 public sealed class XmlElement {

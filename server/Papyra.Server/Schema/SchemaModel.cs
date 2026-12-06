@@ -114,7 +114,15 @@ public sealed record SchemaField(
     string? DeclaringType = null,
     bool IsFromMod = false);
 
-public sealed class SchemaRegistry(Func<string, SchemaType?>? typeResolver = null) {
+public sealed record SubclassCandidate(
+    string XmlName,
+    string? BaseTypeName,
+    string? AssemblyName,
+    bool IsFromMod);
+
+public sealed class SchemaRegistry(
+    Func<string, SchemaType?>? typeResolver = null,
+    Func<string, IReadOnlyList<SubclassCandidate>>? subclassResolver = null) {
     public required string RootElementName { get; init; }
     public required SchemaType RootType { get; init; }
     public bool IgnoreUnrecognizedRoots { get; init; }
@@ -133,6 +141,9 @@ public sealed class SchemaRegistry(Func<string, SchemaType?>? typeResolver = nul
 
         return resolved;
     }
+
+    public IReadOnlyList<SubclassCandidate> FindSubclasses(string baseFullName) =>
+        subclassResolver?.Invoke(baseFullName) ?? [];
 
     public static SchemaRegistry EmptyDefs() => new() {
         RootElementName = "Defs",

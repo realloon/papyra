@@ -21,16 +21,18 @@ var server = new LspServer(transport, emptyAnalyzer, (configuredRimWorldPath, wo
     var result = RimWorldSchemaLoader.Load(env);
     loadedResults.Add(result);
 
+    var inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
+
     var modNames = env.ModAssemblyPaths.Count > 0
         ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
         : "none";
 
     Console.Error.WriteLine(
-        $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"} in {result.Elapsed.TotalMilliseconds:F0}ms: " +
-        $"{result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs (mod DLLs: {modNames}), " +
-        $"{result.IndexedTypeCount} types (lazy).");
+        $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
+        $"DLLs in {result.Elapsed.TotalMilliseconds:F0}ms ({result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}], {result.IndexedTypeCount} lazy types); " +
+        $"XML inheritance in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla/DLC bases, {inheritance.ModNamedDefCount} mod bases).");
 
-    return new DocumentAnalyzer(result.Schema);
+    return new DocumentAnalyzer(result.Schema, inheritanceIndex: inheritance);
 });
 
 try {

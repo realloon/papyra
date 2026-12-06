@@ -122,7 +122,7 @@ public sealed class DocumentAnalyzerTests {
             afterSingle);
 
         var removeAllFix = actions[1];
-        Assert.Equal("Remove all redundant default fields (2)", removeAllFix.Title);
+        Assert.Equal("Remove all redundant fields (2)", removeAllFix.Title);
         Assert.False(removeAllFix.IsPreferred);
         var afterAll = ApplyEdits(xml, removeAllFix.Edits);
         Assert.Equal(

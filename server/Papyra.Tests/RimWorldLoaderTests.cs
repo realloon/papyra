@@ -71,6 +71,17 @@ public sealed class RimWorldLoaderTests {
             var cursor = compXml.IndexOf("<</li>", StringComparison.Ordinal) + 1;
             var items = analyzer.Complete(compDoc, compDoc.Source.GetPosition(cursor));
             Assert.Contains(items, i => i.Label == "supportParts");
+
+            // Class="..." attribute value completion inside <comps><li> suggests mod CompProperties first
+            const string classAttrXml = "<Defs><ThingDef><comps><li Class=\"\"/></comps></ThingDef></Defs>";
+            var classDoc = XmlParser.Parse(classAttrXml);
+            var classOffset = classAttrXml.IndexOf("Class=\"", StringComparison.Ordinal) + "Class=\"".Length;
+            var classItems = analyzer.Complete(classDoc, classDoc.Source.GetPosition(classOffset));
+            var modComp = Assert.Single(classItems, i => i.Label == "CWF.CompProperties_DynamicTraits");
+            var vanillaComp = Assert.Single(classItems, i => i.Label == "CompProperties_Forbiddable");
+            Assert.True(
+                string.CompareOrdinal(modComp.SortText, vanillaComp.SortText) < 0,
+                "Mod CompProperties subclasses should sort before vanilla ones.");
         }
     }
 }

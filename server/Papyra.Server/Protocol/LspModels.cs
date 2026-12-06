@@ -47,6 +47,10 @@ public sealed record LspMarkupContent(string Kind, string Value);
 
 public sealed record LspHover(LspMarkupContent Contents, LspRange Range);
 
+public sealed record LspLocation(string Uri, LspRange Range);
+
+public sealed record LspCommand(string Title, string Command);
+
 public sealed record LspCompletionItem(
     string Label,
     int Kind,
@@ -54,7 +58,8 @@ public sealed record LspCompletionItem(
     LspMarkupContent? Documentation,
     string? InsertText,
     int? InsertTextFormat,
-    string? SortText = null);
+    string? SortText = null,
+    LspCommand? Command = null);
 
 public sealed record JsonRpcResponse(
     string Jsonrpc,
