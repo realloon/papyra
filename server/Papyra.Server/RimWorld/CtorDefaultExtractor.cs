@@ -2,7 +2,7 @@ using System.Globalization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
-namespace Papyra.RimWorld;
+namespace Papyra.Server.RimWorld;
 
 internal static class CtorDefaultExtractor {
     public static Dictionary<string, string> ExtractDefaults(TypeDefinition type) {

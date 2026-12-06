@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
-using Papyra.Core.Analysis;
 using Papyra.Server;
+using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
 using Xunit;
 

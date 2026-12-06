@@ -1,9 +1,9 @@
 using System.Globalization;
-using Papyra.Core.Schema;
-using Papyra.Core.Text;
-using Papyra.Core.Xml;
+using Papyra.Server.Schema;
+using Papyra.Server.Text;
+using Papyra.Server.Xml;
 
-namespace Papyra.Core.Analysis;
+namespace Papyra.Server.Analysis;
 
 public enum DiagnosticSeverity {
     Error = 1,
@@ -68,42 +68,18 @@ public sealed class DocumentAnalyzer(SchemaRegistry schema, AnalyzerOptions? opt
         var diagnostics = new List<AnalysisDiagnostic>();
 
         var root = document.Root;
-        if (root is not null &&
-            !string.IsNullOrEmpty(root.Name) &&
-            root.Name != schema.RootElementName) {
-            if (schema.IgnoreUnrecognizedRoots) {
-                return diagnostics;
-            }
-        }
-
-        foreach (var error in document.Errors) {
-            diagnostics.Add(new AnalysisDiagnostic(
-                "PAP001",
-                DiagnosticSeverity.Error,
-                error.Span,
-                error.Message));
-        }
-
-        if (document.Roots.Count > 1) {
-            for (var i = 1; i < document.Roots.Count; i++) {
-                diagnostics.Add(new AnalysisDiagnostic(
-                    "PAP002",
-                    DiagnosticSeverity.Error,
-                    document.Roots[i].NameSpan,
-                    "XML document can only have a single root element."));
-            }
-        }
-
         if (root is null || string.IsNullOrEmpty(root.Name)) {
             return diagnostics;
         }
 
         if (root.Name != schema.RootElementName) {
-            diagnostics.Add(new AnalysisDiagnostic(
-                "PAP010",
-                DiagnosticSeverity.Error,
-                root.NameSpan,
-                $"Unknown root element '<{root.Name}>'. Expected '<{schema.RootElementName}>'."));
+            if (!schema.IgnoreUnrecognizedRoots) {
+                diagnostics.Add(new AnalysisDiagnostic(
+                    "PAP010",
+                    DiagnosticSeverity.Error,
+                    root.NameSpan,
+                    $"Unknown root element '<{root.Name}>'. Expected '<{schema.RootElementName}>'."));
+            }
             return diagnostics;
         }
 
@@ -376,7 +352,7 @@ public sealed class DocumentAnalyzer(SchemaRegistry schema, AnalyzerOptions? opt
         while (chain.Count > 0) {
             var next = chain.Pop();
             if (currentType.Kind == SchemaTypeKind.Object) {
-                if (!currentType.TryResolveField(next.Name, out var field, out _, out var isAlias)) {
+                if (!currentType.TryResolveField(next.Name, out var field, out var isAlias)) {
                     return null;
                 }
 
@@ -453,25 +429,13 @@ public sealed class DocumentAnalyzer(SchemaRegistry schema, AnalyzerOptions? opt
         foreach (var child in element.Children) {
             if (!child.IsOpenTagComplete || string.IsNullOrEmpty(child.Name)) continue;
 
-            if (!type.TryResolveField(child.Name, out var childField, out var isCaseMismatch, out _)) {
-                if (IsIgnoredMissingField(child, type)) {
-                    continue;
-                }
-
+            if (!type.TryResolveField(child.Name, out var childField, out _)) {
                 diagnostics.Add(new AnalysisDiagnostic(
                     "PAP011",
                     DiagnosticSeverity.Error,
                     child.NameSpan,
                     $"Unknown element '<{child.Name}>' in '{type.Name}'."));
                 continue;
-            }
-
-            if (isCaseMismatch) {
-                diagnostics.Add(new AnalysisDiagnostic(
-                    "PAP017",
-                    DiagnosticSeverity.Error,
-                    child.NameSpan,
-                    $"Tag '<{child.Name}>' has incorrect casing; expected '<{childField.Name}>' in '{type.Name}'."));
             }
 
             if (!type.AllowRepeatableChildren && !seen.Add(childField.Name)) {
@@ -587,15 +551,6 @@ public sealed class DocumentAnalyzer(SchemaRegistry schema, AnalyzerOptions? opt
                 Tags: [DiagnosticTag.Unnecessary],
                 TargetElementName: element.Name));
         }
-    }
-
-    private static bool IsIgnoredMissingField(XmlElement element, SchemaType parentType) {
-        if (parentType.IgnoredElements.Contains(element.Name)) {
-            return true;
-        }
-
-        var attr = GetAttribute(element, "IgnoreIfNoMatchingField");
-        return attr is not null && attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsNullMarker(XmlElement element) {

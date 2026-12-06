@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Papyra.Core.Analysis;
-using Papyra.Core.Xml;
+using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
+using Papyra.Server.Xml;
 
 namespace Papyra.Server;
 

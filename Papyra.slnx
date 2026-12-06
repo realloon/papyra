@@ -1,7 +1,5 @@
 <Solution>
   <Folder Name="/server/">
-    <Project Path="server/Papyra.Core/Papyra.Core.csproj" />
-    <Project Path="server/Papyra.RimWorld/Papyra.RimWorld.csproj" />
     <Project Path="server/Papyra.Server/Papyra.Server.csproj" />
     <Project Path="server/Papyra.Tests/Papyra.Tests.csproj" />
   </Folder>

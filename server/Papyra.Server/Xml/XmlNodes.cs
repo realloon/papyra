@@ -1,8 +1,6 @@
-using Papyra.Core.Text;
+using Papyra.Server.Text;
 
-namespace Papyra.Core.Xml;
-
-public sealed record XmlSyntaxError(TextSpan Span, string Message);
+namespace Papyra.Server.Xml;
 
 public sealed record XmlAttribute(
     string Name,
@@ -33,7 +31,6 @@ public sealed class XmlElement {
 public sealed class XmlDocument {
     public required SourceText Source { get; init; }
     public List<XmlElement> Roots { get; } = [];
-    public List<XmlSyntaxError> Errors { get; } = [];
 
     public XmlElement? Root => Roots.FirstOrDefault();
 
@@ -42,7 +39,6 @@ public sealed class XmlDocument {
             var match = FindElementRecursive(root, offset);
             if (match is not null) return match;
         }
-
         return null;
     }
 

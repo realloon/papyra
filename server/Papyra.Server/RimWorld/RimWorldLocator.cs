@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Papyra.RimWorld;
+namespace Papyra.Server.RimWorld;
 
 public sealed record RimWorldEnvironment(
     string RimWorldRoot,

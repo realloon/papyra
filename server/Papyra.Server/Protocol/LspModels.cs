@@ -2,7 +2,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Papyra.Core.Text;
+using Papyra.Server.Text;
 
 namespace Papyra.Server.Protocol;
 

@@ -1,6 +1,6 @@
-using Papyra.Core.Text;
+using Papyra.Server.Text;
 
-namespace Papyra.Core.Xml;
+namespace Papyra.Server.Xml;
 
 public static class XmlParser {
     public static XmlDocument Parse(string text) {
@@ -45,48 +45,26 @@ public static class XmlParser {
             while (_openStack.Count > 0) {
                 var unclosed = _openStack.Pop();
                 unclosed.ContentEndOffset = text.Length;
-                if (unclosed.IsOpenTagComplete && !string.IsNullOrEmpty(unclosed.Name)) {
-                    doc.Errors.Add(new XmlSyntaxError(
-                        unclosed.NameSpan,
-                        $"Unclosed tag '<{unclosed.Name}>'."));
-                }
             }
         }
 
         private void ParseComment() {
-            var start = _pos;
             var end = text.IndexOf("-->", _pos + 4, StringComparison.Ordinal);
-            if (end < 0) {
-                doc.Errors.Add(new XmlSyntaxError(new TextSpan(start, text.Length), "Unterminated XML comment."));
-                _pos = text.Length;
-                return;
-            }
-
-            _pos = end + 3;
+            _pos = end < 0 ? text.Length : end + 3;
         }
 
         private void ParseProcessingInstruction() {
-            var start = _pos;
             var end = text.IndexOf("?>", _pos + 2, StringComparison.Ordinal);
-            if (end < 0) {
-                doc.Errors.Add(new XmlSyntaxError(new TextSpan(start, text.Length),
-                    "Unterminated processing instruction."));
-                _pos = text.Length;
-                return;
-            }
-
-            _pos = end + 2;
+            _pos = end < 0 ? text.Length : end + 2;
         }
 
         private void ParseCData() {
             var start = _pos;
             var end = text.IndexOf("]]>", _pos + 9, StringComparison.Ordinal);
             if (end < 0) {
-                doc.Errors.Add(new XmlSyntaxError(new TextSpan(start, text.Length), "Unterminated CDATA section."));
                 _pos = text.Length;
                 return;
             }
-
             RecordInnerText(start + 9, end);
             _pos = end + 3;
         }
@@ -99,7 +77,6 @@ public static class XmlParser {
             while (_pos < text.Length && IsNameChar(text[_pos])) {
                 _pos++;
             }
-
             var nameEnd = _pos;
             var name = text[nameStart..nameEnd];
 
@@ -117,7 +94,6 @@ public static class XmlParser {
                 doc.Roots.Add(element);
             }
 
-            // If user just typed '<' or '<prefix' right before another '<' or newline/EOF, keep it as an incomplete open tag
             ParseAttributes(element);
 
             SkipWhitespace();
@@ -140,10 +116,7 @@ public static class XmlParser {
                 element.IsOpenTagComplete = true;
                 if (!string.IsNullOrEmpty(name)) {
                     _openStack.Push(element);
-                } else {
-                    doc.Errors.Add(new XmlSyntaxError(element.OpenTagSpan, "Expected tag name after '<'."));
                 }
-
                 return;
             }
 
@@ -155,9 +128,6 @@ public static class XmlParser {
             element.ContentStartOffset = incompleteEnd;
             element.ContentEndOffset = incompleteEnd;
             element.IsOpenTagComplete = false;
-            doc.Errors.Add(new XmlSyntaxError(
-                element.OpenTagSpan,
-                string.IsNullOrEmpty(name) ? "Incomplete tag '<'." : $"Incomplete tag '<{name}'."));
         }
 
         private void ParseAttributes(XmlElement element) {
@@ -171,10 +141,8 @@ public static class XmlParser {
                 while (_pos < text.Length && IsNameChar(text[_pos])) {
                     _pos++;
                 }
-
                 var attrNameEnd = _pos;
                 if (attrNameEnd == attrStart) {
-                    // Unexpected character inside open tag; recover gracefully
                     if (text[_pos] == '<') break;
                     _pos++;
                     continue;
@@ -197,16 +165,11 @@ public static class XmlParser {
                         while (_pos < text.Length && text[_pos] != quote && text[_pos] != '\n' && text[_pos] != '<') {
                             _pos++;
                         }
-
                         var valEnd = _pos;
                         attrValue = text[valStart..valEnd];
                         valueSpan = new TextSpan(valStart, valEnd);
                         if (_pos < text.Length && text[_pos] == quote) {
                             _pos++;
-                        } else {
-                            doc.Errors.Add(new XmlSyntaxError(
-                                new TextSpan(attrStart, _pos),
-                                $"Unterminated attribute value for '{attrName}'."));
                         }
                     }
                 }
@@ -229,48 +192,29 @@ public static class XmlParser {
             while (_pos < text.Length && IsNameChar(text[_pos])) {
                 _pos++;
             }
-
             var nameEnd = _pos;
             var name = text[nameStart..nameEnd];
 
             SkipWhitespace();
             if (_pos < text.Length && text[_pos] == '>') {
                 _pos++;
-            } else {
-                doc.Errors.Add(new XmlSyntaxError(
-                    new TextSpan(tagStart, _pos),
-                    $"Incomplete closing tag '</{name}'."));
             }
 
             var closeSpan = new TextSpan(tagStart, _pos);
             var closeNameSpan = new TextSpan(nameStart, nameEnd);
 
-            if (_openStack.Count == 0) {
-                doc.Errors.Add(new XmlSyntaxError(closeSpan, $"Unexpected closing tag '</{name}>'."));
-                return;
-            }
-
-            // Check if this closing tag matches an ancestor on the stack
-            if (_openStack.All(e => e.Name != name)) {
-                doc.Errors.Add(new XmlSyntaxError(
-                    closeSpan,
-                    $"Closing tag '</{name}>' does not match open tag '<{_openStack.Peek().Name}>'."));
+            if (_openStack.Count == 0 || !_openStack.Any(e => e.Name == name)) {
                 return;
             }
 
             while (_openStack.Count > 0) {
                 var top = _openStack.Pop();
+                top.ContentEndOffset = tagStart;
                 if (top.Name == name) {
-                    top.ContentEndOffset = tagStart;
                     top.CloseTagSpan = closeSpan;
                     top.CloseNameSpan = closeNameSpan;
                     top.IsClosed = true;
                     break;
-                } else {
-                    top.ContentEndOffset = tagStart;
-                    doc.Errors.Add(new XmlSyntaxError(
-                        top.NameSpan,
-                        $"Unclosed tag '<{top.Name}>'."));
                 }
             }
         }

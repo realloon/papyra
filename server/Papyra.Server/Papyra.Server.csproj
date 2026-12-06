@@ -7,7 +7,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Papyra.Core\Papyra.Core.csproj" />
-    <ProjectReference Include="..\Papyra.RimWorld\Papyra.RimWorld.csproj" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.5" />
   </ItemGroup>
 </Project>

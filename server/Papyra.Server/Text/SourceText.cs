@@ -1,4 +1,4 @@
-namespace Papyra.Core.Text;
+namespace Papyra.Server.Text;
 
 public readonly record struct TextPosition(int Line, int Character);
 

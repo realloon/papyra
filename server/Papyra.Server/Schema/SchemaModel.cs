@@ -1,4 +1,4 @@
-namespace Papyra.Core.Schema;
+namespace Papyra.Server.Schema;
 
 public enum SchemaTypeKind {
     Object,
@@ -23,8 +23,6 @@ public sealed class SchemaType {
     public string ItemElementName { get; private init; } = "li";
     public Dictionary<string, SchemaField> Fields { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, SchemaField> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public HashSet<string> IgnoredElements { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public bool CaseInsensitiveFields { get; init; }
     public bool AllowRepeatableChildren { get; init; }
     public IReadOnlyList<string>? EnumValues { get; init; }
     public bool IsFlagsEnum { get; init; }
@@ -33,7 +31,6 @@ public sealed class SchemaType {
     public static SchemaType Int { get; } = new() { Name = "int", Kind = SchemaTypeKind.Int };
     public static SchemaType Float { get; } = new() { Name = "float", Kind = SchemaTypeKind.Float };
     public static SchemaType Bool { get; } = new() { Name = "bool", Kind = SchemaTypeKind.Bool };
-
     public static SchemaType Opaque(string name, string? description = null) => new() {
         Name = name,
         Kind = SchemaTypeKind.Opaque,
@@ -47,15 +44,14 @@ public sealed class SchemaType {
         Description = $"Reference to a `{defTypeName}` by its `defName`."
     };
 
-    public static SchemaType ListOf(SchemaType itemType, string itemElementName = "li", string? description = null) =>
-        new() {
-            Name = $"List<{itemType.Name}>",
-            Kind = SchemaTypeKind.List,
-            ItemType = itemType,
-            ItemElementName = itemElementName,
-            Description = description,
-            AllowRepeatableChildren = true
-        };
+    public static SchemaType ListOf(SchemaType itemType, string itemElementName = "li", string? description = null) => new() {
+        Name = $"List<{itemType.Name}>",
+        Kind = SchemaTypeKind.List,
+        ItemType = itemType,
+        ItemElementName = itemElementName,
+        Description = description,
+        AllowRepeatableChildren = true
+    };
 
     public SchemaType WithField(
         string name,
@@ -68,20 +64,11 @@ public sealed class SchemaType {
         return this;
     }
 
-    public bool TryResolveField(string elementName, out SchemaField field, out bool isCaseMismatch, out bool isAlias) {
-        isCaseMismatch = false;
+    public bool TryResolveField(string elementName, out SchemaField field, out bool isAlias) {
         isAlias = false;
 
         if (Fields.TryGetValue(elementName, out field!)) {
             return true;
-        }
-
-        foreach (var pair in Fields) {
-            if (string.Equals(pair.Key, elementName, StringComparison.OrdinalIgnoreCase)) {
-                field = pair.Value;
-                isCaseMismatch = !CaseInsensitiveFields;
-                return true;
-            }
         }
 
         if (Aliases.TryGetValue(elementName, out field!)) {

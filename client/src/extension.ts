@@ -12,16 +12,15 @@ let client: LanguageClient | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const config = vscode.workspace.getConfiguration("papyra");
-  const configuredDotnet = config.get<string>("dotnetPath") || "dotnet";
-  const configuredDll = config.get<string>("serverDll") || "";
+  const configuredDotnet = config.get<string>("dotnetPath") || "";
   const rimworldPath = config.get<string>("rimworldPath") || "";
   const redundantDefaultSeverity =
     config.get<string>("diagnostics.redundantDefault") || "hint";
 
-  const serverDll = resolveServerDll(context, configuredDll);
+  const serverDll = resolveServerDll(context);
   if (!serverDll) {
     void vscode.window.showErrorMessage(
-      "Papyra: Could not locate Papyra.Server.dll. Check 'papyra.serverDll' or reinstall the extension."
+      "Papyra: Could not locate Papyra.Server.dll. Try reinstalling the extension."
     );
     return;
   }
@@ -79,14 +78,7 @@ export async function deactivate(): Promise<void> {
   }
 }
 
-function resolveServerDll(
-  context: vscode.ExtensionContext,
-  configuredDll: string
-): string | undefined {
-  if (configuredDll.trim().length > 0) {
-    return fs.existsSync(configuredDll) ? configuredDll : undefined;
-  }
-
+function resolveServerDll(context: vscode.ExtensionContext): string | undefined {
   const bundled = path.join(context.extensionPath, "server", "Papyra.Server.dll");
   if (fs.existsSync(bundled)) {
     return bundled;
@@ -111,7 +103,7 @@ function resolveServerDll(
 
 function resolveDotnetPath(configuredDotnet: string): string {
   const trimmed = configuredDotnet.trim();
-  if (trimmed.length > 0 && trimmed !== "dotnet") {
+  if (trimmed.length > 0) {
     return trimmed;
   }
 

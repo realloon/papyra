@@ -13,8 +13,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Papyra.Core\Papyra.Core.csproj" />
-    <ProjectReference Include="..\Papyra.RimWorld\Papyra.RimWorld.csproj" />
     <ProjectReference Include="..\Papyra.Server\Papyra.Server.csproj" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
-using Papyra.Core.Analysis;
-using Papyra.Core.Text;
-using Papyra.Core.Xml;
-using Papyra.RimWorld;
+using Papyra.Server.Analysis;
+using Papyra.Server.RimWorld;
+using Papyra.Server.Text;
+using Papyra.Server.Xml;
 using Xunit;
 
 namespace Papyra.Tests;

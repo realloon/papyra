@@ -1,8 +1,8 @@
-using Papyra.Core.Analysis;
-using Papyra.Core.Schema;
-using Papyra.RimWorld;
 using Papyra.Server;
+using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
+using Papyra.Server.RimWorld;
+using Papyra.Server.Schema;
 
 var transport = new JsonRpcTransport(
     Console.OpenStandardInput(),

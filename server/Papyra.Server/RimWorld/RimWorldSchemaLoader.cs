@@ -1,7 +1,7 @@
 using Mono.Cecil;
-using Papyra.Core.Schema;
+using Papyra.Server.Schema;
 
-namespace Papyra.RimWorld;
+namespace Papyra.Server.RimWorld;
 
 public sealed record RimWorldLoadResult(
     SchemaRegistry Schema,
@@ -14,8 +14,6 @@ public static class RimWorldSchemaLoader {
     private const string DefFullName = "Verse.Def";
     private const string UnsavedAttrName = "Verse.UnsavedAttribute";
     private const string LoadAliasAttrName = "Verse.LoadAliasAttribute";
-    private const string IgnoreSavedElementAttrName = "Verse.IgnoreSavedElementAttribute";
-    private const string CaseInsensitiveAttrName = "Verse.CaseInsensitiveXMLParsing";
     private const string CompilerGeneratedAttrName = "System.Runtime.CompilerServices.CompilerGeneratedAttribute";
     private const string FlagsAttrName = "System.FlagsAttribute";
 
@@ -216,15 +214,12 @@ public static class RimWorldSchemaLoader {
                 FullName = type.FullName,
                 BaseTypeName = type.BaseType is { FullName: not "System.Object" } ? type.BaseType.Name : null,
                 AssemblyName = type.Module.Assembly.Name.Name,
-                Kind = SchemaTypeKind.Object,
-                CaseInsensitiveFields = HasAttributeInHierarchy(type, CaseInsensitiveAttrName)
+                Kind = SchemaTypeKind.Object
             };
 
             // Cache immediately to break recursive type cycles
             _objectCache[type.FullName] = schemaType;
             RegisterInRegistry(type, schemaType);
-
-            CollectIgnoredElements(type, schemaType.IgnoredElements);
 
             var ctorDefaults = CtorDefaultExtractor.ExtractDefaults(type);
             var fields = CollectFields(type);
@@ -445,27 +440,6 @@ public static class RimWorldSchemaLoader {
                     yield return alias;
                 }
             }
-        }
-
-        private static void CollectIgnoredElements(TypeDefinition type, HashSet<string> ignored) {
-            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveSafe(cur.BaseType)) {
-                foreach (var attr in cur.CustomAttributes) {
-                    if (attr.AttributeType.FullName != IgnoreSavedElementAttrName) continue;
-                    if (attr.HasConstructorArguments && attr.ConstructorArguments[0].Value is string elem) {
-                        ignored.Add(elem);
-                    }
-                }
-            }
-        }
-
-        private static bool HasAttributeInHierarchy(TypeDefinition type, string attrFullName) {
-            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveSafe(cur.BaseType)) {
-                if (cur.CustomAttributes.Any(a => a.AttributeType.FullName == attrFullName)) {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static bool HasCustomLoader(TypeDefinition type) {

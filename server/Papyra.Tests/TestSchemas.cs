@@ -1,4 +1,4 @@
-using Papyra.Core.Schema;
+using Papyra.Server.Schema;
 
 namespace Papyra.Tests;
 

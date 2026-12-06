@@ -21,13 +21,8 @@
       "properties": {
         "papyra.dotnetPath": {
           "type": "string",
-          "default": "dotnet",
-          "description": "Path to the dotnet executable."
-        },
-        "papyra.serverDll": {
-          "type": "string",
           "default": "",
-          "description": "Optional explicit path to Papyra.Server.dll."
+          "description": "Optional path to the dotnet executable. Auto-detected if empty."
         },
         "papyra.rimworldPath": {
           "type": "string",
