@@ -17,7 +17,7 @@ public sealed class RimWorldLoaderTests {
             return; // Skip gracefully on machines without RimWorld installed
         }
 
-        var loaded = RimWorldSchemaLoader.Load(env);
+        using var loaded = RimWorldSchemaLoader.Load(env);
         Assert.True(loaded.VanillaDefCount > 100, $"Expected >100 vanilla defs, got {loaded.VanillaDefCount}");
 
         var analyzer = new DocumentAnalyzer(loaded.Schema);
@@ -45,7 +45,7 @@ public sealed class RimWorldLoaderTests {
         var env = RimWorldLocator.Discover(null, Directory.Exists(CustomizeWeaponPath) ? CustomizeWeaponPath : null);
         if (env is null) return;
 
-        var loaded = RimWorldSchemaLoader.Load(env);
+        using var loaded = RimWorldSchemaLoader.Load(env);
         var analyzer = new DocumentAnalyzer(loaded.Schema);
 
         // ThingDef stackLimit defaults to 1 in C#

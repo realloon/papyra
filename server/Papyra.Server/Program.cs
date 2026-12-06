@@ -9,26 +9,34 @@ var transport = new JsonRpcTransport(
     Console.OpenStandardOutput());
 
 var emptyAnalyzer = new DocumentAnalyzer(SchemaRegistry.EmptyDefs());
+var loadedResults = new List<RimWorldLoadResult>();
 
 var server = new LspServer(transport, emptyAnalyzer, (configuredRimWorldPath, workspaceRoot) => {
     var env = RimWorldLocator.Discover(configuredRimWorldPath, workspaceRoot);
     if (env is null) {
-        Console.Error.WriteLine(
-            "[Papyra] RimWorld installation not found. Set 'papyra.rimworldPath' in VS Code settings.");
+        Console.Error.WriteLine("[Papyra] RimWorld installation not found. Set 'papyra.rimworldPath' in VS Code settings.");
         return emptyAnalyzer;
     }
 
     var result = RimWorldSchemaLoader.Load(env);
+    loadedResults.Add(result);
+
     var modNames = env.ModAssemblyPaths.Count > 0
         ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
         : "none";
 
     Console.Error.WriteLine(
-        $"[Papyra] Loaded RimWorld {env.GameVersion ?? "unknown"} in {result.Elapsed.TotalMilliseconds:F0}ms: " +
+        $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"} in {result.Elapsed.TotalMilliseconds:F0}ms: " +
         $"{result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs (mod DLLs: {modNames}), " +
-        $"{result.RegisteredTypeCount} indexed types.");
+        $"{result.IndexedTypeCount} types (lazy).");
 
     return new DocumentAnalyzer(result.Schema);
 });
 
-return await server.RunAsync();
+try {
+    return await server.RunAsync();
+} finally {
+    foreach (var result in loadedResults) {
+        result.Dispose();
+    }
+}

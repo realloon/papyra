@@ -1,14 +1,28 @@
+using System.Diagnostics;
 using Mono.Cecil;
 using Papyra.Server.Schema;
 
 namespace Papyra.Server.RimWorld;
 
-public sealed record RimWorldLoadResult(
-    SchemaRegistry Schema,
-    int VanillaDefCount,
-    int ModDefCount,
-    int RegisteredTypeCount,
-    TimeSpan Elapsed);
+public sealed class RimWorldLoadResult(
+    SchemaRegistry schema,
+    int vanillaDefCount,
+    int modDefCount,
+    int indexedTypeCount,
+    TimeSpan elapsed,
+    IReadOnlyList<IDisposable> ownedResources) : IDisposable {
+    public SchemaRegistry Schema { get; } = schema;
+    public int VanillaDefCount { get; } = vanillaDefCount;
+    public int ModDefCount { get; } = modDefCount;
+    public int IndexedTypeCount { get; } = indexedTypeCount;
+    public TimeSpan Elapsed { get; } = elapsed;
+
+    public void Dispose() {
+        foreach (var resource in ownedResources) {
+            resource.Dispose();
+        }
+    }
+}
 
 public static class RimWorldSchemaLoader {
     private const string DefFullName = "Verse.Def";
@@ -34,9 +48,9 @@ public static class RimWorldSchemaLoader {
     };
 
     public static RimWorldLoadResult Load(RimWorldEnvironment env) {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var sw = Stopwatch.StartNew();
 
-        using var resolver = new DefaultAssemblyResolver();
+        var resolver = new DefaultAssemblyResolver();
         var resolverDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void AddSearchDir(string? dir) {
@@ -61,14 +75,23 @@ public static class RimWorldSchemaLoader {
                 }
             }
 
-            var builder = new SchemaBuilder(loadedModules);
-            var (schema, vanillaDefs, modDefs, registeredTypes) = builder.Build();
+            var index = new LazySchemaIndex(loadedModules);
+            var (schema, vanillaDefs, modDefs, indexedTypes) = index.BuildRootSchema();
             sw.Stop();
-            return new RimWorldLoadResult(schema, vanillaDefs, modDefs, registeredTypes, sw.Elapsed);
-        } finally {
+
+            var ownedResources = new List<IDisposable>(loadedModules.Count + 1);
+            foreach (var (module, _) in loadedModules) {
+                ownedResources.Add(module);
+            }
+            ownedResources.Add(resolver);
+
+            return new RimWorldLoadResult(schema, vanillaDefs, modDefs, indexedTypes, sw.Elapsed, ownedResources);
+        } catch {
             foreach (var (module, _) in loadedModules) {
                 module.Dispose();
             }
+            resolver.Dispose();
+            throw;
         }
     }
 
@@ -89,61 +112,50 @@ public static class RimWorldSchemaLoader {
         return type.FullName.Replace('/', '+');
     }
 
-    private sealed class SchemaBuilder {
-        private readonly Dictionary<string, (TypeDefinition Type, bool IsMod)> _allTypes = new(StringComparer.Ordinal);
-
-        private readonly Dictionary<string, List<(TypeDefinition Type, bool IsMod)>> _subclassesByBase =
+    private sealed class LazySchemaIndex {
+        private readonly Dictionary<string, (TypeDefinition Type, bool IsMod)> _typesByFullName =
             new(StringComparer.Ordinal);
 
+        private readonly Dictionary<string, (TypeDefinition Type, bool IsMod)> _typesByXmlName =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly Dictionary<string, bool> _isDefCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _objectCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _enumCache = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _referencedObjectBases = new(StringComparer.Ordinal);
-        private readonly SchemaRegistry _registry;
-        private readonly SchemaType _rootDefsType;
-        private int _registeredCount;
 
-        public SchemaBuilder(List<(ModuleDefinition Module, bool IsMod)> modules) {
-            _rootDefsType = new SchemaType {
+        public LazySchemaIndex(List<(ModuleDefinition Module, bool IsMod)> modules) {
+            foreach (var (module, isMod) in modules) {
+                foreach (var type in module.Types.SelectMany(Flatten)) {
+                    if (ShouldSkipType(type)) continue;
+
+                    _typesByFullName[type.FullName] = (type, isMod);
+                    _typesByXmlName.TryAdd(type.FullName.Replace('/', '+'), (type, isMod));
+                    if (string.IsNullOrEmpty(type.Namespace) || IgnoredNamespaces.Contains(type.Namespace)) {
+                        _typesByXmlName.TryAdd(type.Name, (type, isMod));
+                    }
+                }
+            }
+        }
+
+        public (SchemaRegistry Schema, int VanillaDefs, int ModDefs, int IndexedTypes) BuildRootSchema() {
+            var rootDefsType = new SchemaType {
                 Name = "Defs",
                 Kind = SchemaTypeKind.Object,
                 Description = "RimWorld Defs root element.",
                 AllowRepeatableChildren = true
             };
 
-            _registry = new SchemaRegistry {
+            var registry = new SchemaRegistry(ResolveByXmlName) {
                 RootElementName = "Defs",
-                RootType = _rootDefsType,
+                RootType = rootDefsType,
                 IgnoreUnrecognizedRoots = true
             };
 
-            foreach (var (module, isMod) in modules) {
-                foreach (var type in module.Types.SelectMany(Flatten)) {
-                    if (ShouldSkipType(type)) continue;
-                    _allTypes[type.FullName] = (type, isMod);
-                }
-            }
-
-            foreach (var entry in _allTypes.Values) {
-                var baseRef = entry.Type.BaseType;
-                while (baseRef is not null && baseRef.FullName != "System.Object") {
-                    var baseName = baseRef.GetElementType().FullName;
-                    if (!_subclassesByBase.TryGetValue(baseName, out var list)) {
-                        list = [];
-                        _subclassesByBase[baseName] = list;
-                    }
-
-                    list.Add(entry);
-                    baseRef = ResolveSafe(baseRef)?.BaseType;
-                }
-            }
-        }
-
-        public (SchemaRegistry Schema, int VanillaDefs, int ModDefs, int RegisteredTypes) Build() {
             var vanillaDefs = 0;
             var modDefs = 0;
 
-            var defTypes = _allTypes.Values
-                .Where(e => !e.Type.IsAbstract && !e.Type.IsInterface && IsAssignableTo(e.Type, DefFullName))
+            var defTypes = _typesByFullName.Values
+                .Where(e => !e.Type.IsAbstract && !e.Type.IsInterface && IsAssignableToDef(e.Type))
                 .OrderBy(e => e.IsMod ? 0 : 1)
                 .ThenBy(e => GetXmlTagName(e.Type), StringComparer.Ordinal)
                 .ToArray();
@@ -152,7 +164,7 @@ public static class RimWorldSchemaLoader {
                 var schemaType = GetOrCreateObjectType(defType, isMod);
                 var tagName = GetXmlTagName(defType);
 
-                _rootDefsType.WithField(
+                rootDefsType.WithField(
                     tagName,
                     schemaType,
                     description: schemaType.Description,
@@ -163,31 +175,19 @@ public static class RimWorldSchemaLoader {
                 else vanillaDefs++;
             }
 
-            // Also build concrete subclasses of any polymorphic object types referenced by fields
-            // (e.g. CompProperties, DefModExtension, VerbProperties, StatPart, etc.) so `Class="..."` works!
-            var processedBases = new HashSet<string>(StringComparer.Ordinal);
-            var queue = new Queue<string>(_referencedObjectBases);
+            return (registry, vanillaDefs, modDefs, _typesByFullName.Count);
+        }
 
-            while (queue.Count > 0) {
-                var baseName = queue.Dequeue();
-                if (!processedBases.Add(baseName)) continue;
-
-                if (!_subclassesByBase.TryGetValue(baseName, out var subclasses)) continue;
-                foreach (var (subType, isMod) in subclasses) {
-                    if (subType.IsAbstract || subType.IsInterface || subType.HasGenericParameters) continue;
-                    var beforeCount = _referencedObjectBases.Count;
-                    GetOrCreateObjectType(subType, isMod);
-                    if (_referencedObjectBases.Count > beforeCount) {
-                        foreach (var newlyAdded in _referencedObjectBases) {
-                            if (!processedBases.Contains(newlyAdded)) {
-                                queue.Enqueue(newlyAdded);
-                            }
-                        }
-                    }
-                }
+        private SchemaType? ResolveByXmlName(string name) {
+            if (!_typesByXmlName.TryGetValue(name, out var entry)) {
+                return null;
             }
 
-            return (_registry, vanillaDefs, modDefs, _registeredCount);
+            if (entry.Type.IsEnum) {
+                return GetOrCreateEnumType(entry.Type);
+            }
+
+            return GetOrCreateObjectType(entry.Type, entry.IsMod);
         }
 
         private SchemaType GetOrCreateObjectType(TypeDefinition type, bool isMod) {
@@ -205,11 +205,10 @@ public static class RimWorldSchemaLoader {
                     Description = "Uses custom XML loader (`LoadDataFromXmlCustom`)."
                 };
                 _objectCache[type.FullName] = opaque;
-                RegisterInRegistry(type, opaque);
                 return opaque;
             }
 
-            var schemaType = new SchemaType {
+            var schemaType = new SchemaType(target => PopulateObjectFields(target, type, isMod)) {
                 Name = GetXmlTagName(type),
                 FullName = type.FullName,
                 BaseTypeName = type.BaseType is { FullName: not "System.Object" } ? type.BaseType.Name : null,
@@ -217,10 +216,11 @@ public static class RimWorldSchemaLoader {
                 Kind = SchemaTypeKind.Object
             };
 
-            // Cache immediately to break recursive type cycles
             _objectCache[type.FullName] = schemaType;
-            RegisterInRegistry(type, schemaType);
+            return schemaType;
+        }
 
+        private void PopulateObjectFields(SchemaType schemaType, TypeDefinition type, bool isMod) {
             var ctorDefaults = CtorDefaultExtractor.ExtractDefaults(type);
             var fields = CollectFields(type);
 
@@ -242,8 +242,6 @@ public static class RimWorldSchemaLoader {
                     schemaType.Aliases.TryAdd(alias, field);
                 }
             }
-
-            return schemaType;
         }
 
         private SchemaType ConvertFieldType(TypeReference typeRef) {
@@ -313,7 +311,7 @@ public static class RimWorldSchemaLoader {
                 return SchemaType.Opaque(typeRef.Name);
             }
 
-            var resolved = ResolveSafe(typeRef);
+            var resolved = ResolveType(typeRef);
             if (resolved is null) {
                 return SchemaType.Opaque(typeRef.Name);
             }
@@ -323,7 +321,7 @@ public static class RimWorldSchemaLoader {
             }
 
             // When a Verse.Def subclass is used as a FIELD, XML stores its `defName` reference string!
-            if (IsAssignableTo(resolved, DefFullName)) {
+            if (IsAssignableToDef(resolved)) {
                 return SchemaType.DefRef(GetXmlTagName(resolved), resolved.FullName);
             }
 
@@ -340,8 +338,7 @@ public static class RimWorldSchemaLoader {
                 return SchemaType.Opaque(resolved.Name);
             }
 
-            var isMod = _allTypes.TryGetValue(resolved.FullName, out var entry) && entry.IsMod;
-            _referencedObjectBases.Add(resolved.FullName);
+            var isMod = _typesByFullName.TryGetValue(resolved.FullName, out var entry) && entry.IsMod;
             return GetOrCreateObjectType(resolved, isMod);
         }
 
@@ -369,14 +366,6 @@ public static class RimWorldSchemaLoader {
             return schemaType;
         }
 
-        private void RegisterInRegistry(TypeDefinition type, SchemaType schemaType) {
-            _registeredCount++;
-            _registry.RegisterType(type.FullName.Replace('/', '+'), schemaType);
-            if (string.IsNullOrEmpty(type.Namespace) || IgnoredNamespaces.Contains(type.Namespace)) {
-                _registry.RegisterType(type.Name, schemaType);
-            }
-        }
-
         private static string? ResolveFieldDefault(
             FieldDefinition fieldDef,
             SchemaType fieldSchemaType,
@@ -399,9 +388,9 @@ public static class RimWorldSchemaLoader {
             return null;
         }
 
-        private static List<(FieldDefinition Field, TypeDefinition DeclaringType)> CollectFields(TypeDefinition type) {
+        private List<(FieldDefinition Field, TypeDefinition DeclaringType)> CollectFields(TypeDefinition type) {
             var chain = new Stack<TypeDefinition>();
-            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveSafe(cur.BaseType)) {
+            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveType(cur.BaseType)) {
                 chain.Push(cur);
             }
 
@@ -423,6 +412,49 @@ public static class RimWorldSchemaLoader {
             return byName.Values.ToList();
         }
 
+        private bool IsAssignableToDef(TypeDefinition type) {
+            if (_isDefCache.TryGetValue(type.FullName, out var cached)) {
+                return cached;
+            }
+
+            var result = false;
+            if (type.FullName == DefFullName) {
+                result = true;
+            } else if (type.BaseType is { FullName: not "System.Object" } baseRef) {
+                var baseDef = ResolveType(baseRef);
+                if (baseDef is not null) {
+                    result = IsAssignableToDef(baseDef);
+                }
+            }
+
+            _isDefCache[type.FullName] = result;
+            return result;
+        }
+
+        private bool HasCustomLoader(TypeDefinition type) {
+            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveType(cur.BaseType)) {
+                if (cur.Methods.Any(m => m.Name == "LoadDataFromXmlCustom")) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private TypeDefinition? ResolveType(TypeReference? typeRef) {
+            if (typeRef is null) return null;
+
+            if (_typesByFullName.TryGetValue(typeRef.FullName, out var indexed)) {
+                return indexed.Type;
+            }
+
+            try {
+                return typeRef.Resolve();
+            } catch {
+                return null;
+            }
+        }
+
         private static bool IsDisallowedUnsaved(FieldDefinition field) {
             var attr = field.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == UnsavedAttrName);
             if (attr is null) return false;
@@ -442,28 +474,10 @@ public static class RimWorldSchemaLoader {
             }
         }
 
-        private static bool HasCustomLoader(TypeDefinition type) {
-            for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveSafe(cur.BaseType)) {
-                if (cur.Methods.Any(m => m.Name == "LoadDataFromXmlCustom")) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         private static bool IsParseHelperScalar(string fullName) => fullName is
             "Verse.IntVec2" or "Verse.IntVec3" or "Verse.Rot4" or "Verse.CellRect" or
             "Verse.FloatRange" or "Verse.IntRange" or "Verse.ColorInt" or "Verse.CurvePoint" or
             "Verse.NameTriple" or "RimWorld.QualityRange" or "Verse.SimpleCurve";
-
-        private static bool IsAssignableTo(TypeDefinition type, string targetFullName) {
-            for (var cur = type; cur is not null; cur = ResolveSafe(cur.BaseType)) {
-                if (cur.FullName == targetFullName) return true;
-            }
-
-            return false;
-        }
 
         private static bool ShouldSkipType(TypeDefinition type) =>
             type.Name.StartsWith("<", StringComparison.Ordinal) ||
@@ -482,15 +496,6 @@ public static class RimWorldSchemaLoader {
             if (tick >= 0) baseName = baseName[..tick];
             var args = string.Join(", ", git.GenericArguments.Select(a => a.Name));
             return $"{baseName}<{args}>";
-        }
-
-        private static TypeDefinition? ResolveSafe(TypeReference? typeRef) {
-            if (typeRef is null) return null;
-            try {
-                return typeRef.Resolve();
-            } catch {
-                return null;
-            }
         }
     }
 }
