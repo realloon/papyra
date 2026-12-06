@@ -1,9 +1,10 @@
 {
   "name": "papyra",
   "displayName": "Papyra",
-  "description": "Custom XML language server prototype",
+  "description": "Language server for RimWorld Def XML files",
   "version": "0.1.0",
   "publisher": "papyra-dev",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -49,7 +50,9 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "publish-server": "rm -rf ./server && dotnet publish ../server/Papyra.Server/Papyra.Server.csproj -c Release -o ./server",
+    "package": "npm run compile && npm run publish-server && npx --yes @vscode/vsce package --allow-missing-repository --skip-license"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

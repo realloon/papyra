@@ -2,6 +2,7 @@ bin/
 obj/
 client/node_modules/
 client/out/
+client/server/
 *.vsix
 .DS_Store
 .idea/
