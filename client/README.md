@@ -2,7 +2,7 @@
 
 Language server for RimWorld Def XML files.
 
-## Features (0.1.0)
+## Features (0.2.0)
 
 - IntelliSense completion for vanilla and current-mod `*Def` tags, fields, enums, and polymorphic `Class="..."` types.
 - Hover documentation showing C# field types, declaring types, and default values extracted from RimWorld and mod assemblies.
