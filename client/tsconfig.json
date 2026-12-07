@@ -1,12 +1,11 @@
 {
   "compilerOptions": {
-    "module": "commonjs",
     "target": "ES2022",
-    "outDir": "out",
-    "rootDir": "src",
-    "lib": ["ES2022"],
-    "sourceMap": true,
-    "strict": true
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node", "vscode"],
+    "strict": true,
+    "noEmit": true
   },
-  "exclude": ["node_modules", ".vscode-test"]
+  "include": ["src"]
 }

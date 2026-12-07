@@ -1,6 +1,9 @@
 src/**
+node_modules/**
 tsconfig.json
+package-lock.json
 **/*.map
 *.vsix
 .vscode/**
+**/.DS_Store
 server/*.pdb

@@ -44,10 +44,11 @@
     }
   },
   "scripts": {
-    "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./",
-    "publish-server": "rm -rf ./server && dotnet publish ../server/Papyra.Server/Papyra.Server.csproj -c Release -o ./server",
-    "package": "npm run compile && npm run publish-server && npx --yes @vscode/vsce package --allow-missing-repository --skip-license"
+    "compile": "tsc && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "bundle": "tsc && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "publish-server": "rm -rf ./server && dotnet publish ../server/Papyra.Server/Papyra.Server.csproj -c Release -p:UseAppHost=false -o ./server",
+    "package": "rm -rf ./out && npm run bundle && npm run publish-server && npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
@@ -55,6 +56,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
-    "typescript": "^5.7.2"
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
   }
 }
