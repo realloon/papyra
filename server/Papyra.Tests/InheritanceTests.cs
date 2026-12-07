@@ -162,6 +162,7 @@ public sealed class InheritanceTests {
         const string xml = """
             <Defs>
               <ThingDef ParentName="BaseSpecial">
+                <defName>My_ConcreteItem</defName>
                 <stackLimit>25</stackLimit>
               </ThingDef>
             </Defs>
@@ -175,8 +176,8 @@ public sealed class InheritanceTests {
 
         var parentHover = analyzer.Hover(doc, doc.Source.GetPosition(parentOffset));
         Assert.NotNull(parentHover);
-        Assert.Contains("BaseSpecial", parentHover.Markdown);
-        Assert.Contains("BaseItem", parentHover.Markdown);
+        Assert.Contains("`My_ConcreteItem` → `BaseSpecial` → `BaseItem`", parentHover.Markdown);
+        Assert.Contains("Defined in Mod (`base.xml:", parentHover.Markdown);
 
         var fieldOffset = xml.IndexOf("stackLimit", StringComparison.Ordinal) + 2;
         var fieldHover = analyzer.Hover(doc, doc.Source.GetPosition(fieldOffset));

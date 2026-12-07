@@ -444,13 +444,13 @@ public sealed class DocumentAnalyzer(
                 var targetDef = inheritanceIndex.FindDef(element.InnerText, GetAssignableDefTags(vr.Type));
                 if (targetDef is not null) {
                     var hoverLines = new List<string>(3) {
-                        $"**{targetDef.DefName}** (`{targetDef.DefTagName}` · {targetDef.SourceLabel})"
+                        $"**{targetDef.DefName}** — `{targetDef.DefTagName}`"
                     };
                     if (targetDef.Label is not null) {
                         hoverLines.Add($"Label: `{targetDef.Label}`");
                     }
                     var lineNum = targetDef.DefNameRange.Start.Line + 1;
-                    hoverLines.Add($"Defined in `{targetDef.FileName}:{lineNum}`");
+                    hoverLines.Add($"Defined in {targetDef.SourceLabel} (`{targetDef.FileName}:{lineNum}`)");
                     return new HoverResult(string.Join("\n\n", hoverLines), valueSpan);
                 }
             }
@@ -470,9 +470,9 @@ public sealed class DocumentAnalyzer(
 
         var (type, field, isAlias) = resolved.Value;
         var lines = new List<string>(5);
-        if (field is not null) {
+        if (field is not null && !IsTopLevelDef(element)) {
             var header = field.DeclaringType is not null
-                ? $"{field.DeclaringType}.{field.Name} : {type.Name}"
+                ? $"{type.Name} {field.DeclaringType}.{field.Name}"
                 : $"{type.Name} {field.Name}";
             lines.Add($"```csharp\n{header}\n```");
             if (isAlias) {
@@ -607,11 +607,11 @@ public sealed class DocumentAnalyzer(
 
         var directParent = chain.Ancestors[0];
         var lines = new List<string>(3) {
-            $"**{directParent.Name}** (`{(directParent.IsAbstract ? "Abstract " : "")}{directParent.DefTagName}` · {directParent.SourceLabel})"
+            $"**{directParent.Name}** — `{(directParent.IsAbstract ? "Abstract " : "")}{directParent.DefTagName}`"
         };
 
         var chainNames = new List<string>(chain.Ancestors.Count + 2) {
-            GetAttribute(defElement, "Name")?.Value ?? defElement.Name
+            GetDefDisplayLabel(defElement)
         };
         for (var i = 0; i < chain.Ancestors.Count; i++) {
             chainNames.Add(chain.Ancestors[i].Name);
@@ -622,9 +622,26 @@ public sealed class DocumentAnalyzer(
         lines.Add($"Chain: `{string.Join("` → `", chainNames)}`");
 
         var locationLine = directParent.NameRange.Start.Line + 1;
-        lines.Add($"Defined in `{directParent.FileName}:{locationLine}`");
+        lines.Add($"Defined in {directParent.SourceLabel} (`{directParent.FileName}:{locationLine}`)");
 
         return new HoverResult(string.Join("\n\n", lines), span);
+    }
+
+    private static string GetDefDisplayLabel(XmlElement defElement) {
+        var name = GetAttribute(defElement, "Name")?.Value;
+        if (!string.IsNullOrWhiteSpace(name)) {
+            return name;
+        }
+
+        if (defElement.HasChildren) {
+            foreach (var child in defElement.Children) {
+                if (child.IsOpenTagComplete && child.Name == "defName" && !string.IsNullOrWhiteSpace(child.InnerText)) {
+                    return child.InnerText;
+                }
+            }
+        }
+
+        return defElement.Name;
     }
 
     private static bool IsInsideOpenTagAttributes(XmlElement element, int offset) {
@@ -740,10 +757,10 @@ public sealed class DocumentAnalyzer(
         var items = new CompletionCandidate[entries.Count];
         for (var i = 0; i < entries.Count; i++) {
             var d = entries[i];
-            var detail = $"{d.DefTagName} ({d.SourceLabel})";
+            var detail = $"[{d.SourceLabel}] {d.DefTagName}";
             var doc = d.Label is not null
-                ? $"{d.Label} · `{d.FileName}`"
-                : $"Defined in `{d.FileName}`";
+                ? $"{d.Label}\n\nDefined in {d.SourceLabel} (`{d.FileName}`)"
+                : $"Defined in {d.SourceLabel} (`{d.FileName}`)";
             var sortPrefix = d.IsFromMod ? "0_" : "1_";
 
             items[i] = new CompletionCandidate(
@@ -849,10 +866,10 @@ public sealed class DocumentAnalyzer(
             for (var i = 0; i < matched.Count; i++) {
                 var entry = matched[i];
                 var abstractPrefix = entry.IsAbstract ? "Abstract " : "";
-                var detail = $"{abstractPrefix}{entry.DefTagName} ({entry.SourceLabel})";
+                var detail = $"[{entry.SourceLabel}] {abstractPrefix}{entry.DefTagName}";
                 var doc = entry.ParentName is not null
-                    ? $"Inherits from `{entry.ParentName}` · `{entry.FileName}`"
-                    : $"Defined in `{entry.FileName}`";
+                    ? $"Inherits from `{entry.ParentName}`\n\nDefined in {entry.SourceLabel} (`{entry.FileName}`)"
+                    : $"Defined in {entry.SourceLabel} (`{entry.FileName}`)";
                 var sortPrefix = entry.IsFromMod ? "0_" : "1_";
 
                 allItems[i] = new CompletionCandidate(
