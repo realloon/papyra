@@ -2,7 +2,7 @@
 
 Language server for RimWorld Def XML files.
 
-## Features (0.4.0)
+## Features (0.4.1)
 
 - IntelliSense completion for vanilla and current-mod `*Def` tags, fields (with inherited value previews), enums, XML attributes (`ParentName`, `Name`, `Abstract`, `Class`, `Inherit`, `IsNull`, `MayRequire`), `ParentName="..."` base Defs, polymorphic `Class="..."` subclasses, and type-scoped `defName` references.
 - Hover documentation showing C# field types, declaring types, default values, inherited values, full `ParentName` inheritance chains, and referenced Def metadata.
