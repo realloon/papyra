@@ -14,6 +14,7 @@ public sealed class LspServer {
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
     private string? _rimworldPath;
     private string? _workspaceRoot;
+    private string? _normalizedWorkspaceRoot;
     private bool _shutdownRequested;
 
     public LspServer(JsonRpcTransport transport, DocumentAnalyzer analyzer) {
@@ -74,27 +75,18 @@ public sealed class LspServer {
         switch (method) {
             case "initialize": {
                 InitializeWorkspace(@params);
-                await SendResultAsync(id, new {
-                    capabilities = new {
-                        textDocumentSync = new {
-                            openClose = true,
-                            change = 1 // Full
-                        },
-                        hoverProvider = true,
-                        definitionProvider = true,
-                        referencesProvider = true,
-                        completionProvider = new {
-                            triggerCharacters = new[] { "<", "\"", " " }
-                        },
-                        codeActionProvider = new {
-                            codeActionKinds = new[] { "quickfix" }
-                        }
-                    },
-                    serverInfo = new {
-                        name = "Papyra",
-                        version = "0.4.0"
-                    }
-                }, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<LspInitializeResult>("2.0", id.Clone(), new LspInitializeResult(
+                        new LspServerCapabilities(
+                            new LspTextDocumentSyncOptions(OpenClose: true, Change: 1),
+                            HoverProvider: true,
+                            DefinitionProvider: true,
+                            ReferencesProvider: true,
+                            new LspCompletionOptions(["<", "\"", " "]),
+                            new LspCodeActionOptions(["quickfix"])),
+                        new LspServerInfo("Papyra", "0.4.0"))),
+                    LspJsonContext.Default.JsonRpcResponseLspInitializeResult,
+                    ct);
                 break;
             }
 
@@ -115,7 +107,10 @@ public sealed class LspServer {
             case "shutdown":
                 _shutdownRequested = true;
                 if (hasId) {
-                    await SendResultAsync(id, null, ct);
+                    await _transport.WriteMessageAsync(
+                        new JsonRpcResponse<object?>("2.0", id.Clone(), null),
+                        LspJsonContext.Default.JsonRpcResponseObject,
+                        ct);
                 }
 
                 break;
@@ -160,7 +155,10 @@ public sealed class LspServer {
                     }
                 }
 
-                await SendResultAsync(id, result, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<LspLocation?>("2.0", id.Clone(), result),
+                    LspJsonContext.Default.JsonRpcResponseLspLocation,
+                    ct);
                 break;
             }
 
@@ -179,7 +177,10 @@ public sealed class LspServer {
                     }
                 }
 
-                await SendResultAsync(id, locations, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<List<LspLocation>>("2.0", id.Clone(), locations),
+                    LspJsonContext.Default.JsonRpcResponseListLspLocation,
+                    ct);
                 break;
             }
 
@@ -197,7 +198,10 @@ public sealed class LspServer {
                     }
                 }
 
-                await SendResultAsync(id, result, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<LspHover?>("2.0", id.Clone(), result),
+                    LspJsonContext.Default.JsonRpcResponseLspHover,
+                    ct);
                 break;
             }
 
@@ -207,7 +211,10 @@ public sealed class LspServer {
                 var items = new List<LspCompletionItem>();
 
                 if (_documents.TryGetValue(uri, out var doc)) {
-                    foreach (var candidate in _analyzer.Complete(doc, pos.ToCore())) {
+                    var candidates = _analyzer.Complete(doc, pos.ToCore());
+                    items.Capacity = candidates.Count;
+                    for (var i = 0; i < candidates.Count; i++) {
+                        var candidate = candidates[i];
                         items.Add(new LspCompletionItem(
                             candidate.Label,
                             (int)candidate.Kind,
@@ -224,7 +231,10 @@ public sealed class LspServer {
                     }
                 }
 
-                await SendResultAsync(id, items, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<List<LspCompletionItem>>("2.0", id.Clone(), items),
+                    LspJsonContext.Default.JsonRpcResponseListLspCompletionItem,
+                    ct);
                 break;
             }
 
@@ -236,15 +246,18 @@ public sealed class LspServer {
                 if (_documents.TryGetValue(uri, out var doc)) {
                     var requestedSpan = doc.Source.GetSpan(range.ToCore());
                     foreach (var action in _analyzer.GetCodeActions(doc, requestedSpan)) {
-                        var lspEdits = action.Edits
-                            .Select(e => new LspTextEdit(
+                        var lspEdits = new LspTextEdit[action.Edits.Count];
+                        for (var i = 0; i < action.Edits.Count; i++) {
+                            var e = action.Edits[i];
+                            lspEdits[i] = new LspTextEdit(
                                 LspRange.FromCore(doc.Source.GetRange(e.Span)),
-                                e.NewText))
-                            .ToArray();
+                                e.NewText);
+                        }
 
-                        var lspDiags = action.Diagnostics
-                            .Select(d => ToLspDiagnostic(doc, d))
-                            .ToArray();
+                        var lspDiags = new LspDiagnostic[action.Diagnostics.Count];
+                        for (var i = 0; i < action.Diagnostics.Count; i++) {
+                            lspDiags[i] = ToLspDiagnostic(doc, action.Diagnostics[i]);
+                        }
 
                         actions.Add(new LspCodeAction(
                             action.Title,
@@ -257,7 +270,10 @@ public sealed class LspServer {
                     }
                 }
 
-                await SendResultAsync(id, actions, ct);
+                await _transport.WriteMessageAsync(
+                    new JsonRpcResponse<List<LspCodeAction>>("2.0", id.Clone(), actions),
+                    LspJsonContext.Default.JsonRpcResponseListLspCodeAction,
+                    ct);
                 break;
             }
 
@@ -306,6 +322,9 @@ public sealed class LspServer {
 
         _rimworldPath = rimworldPath;
         _workspaceRoot = workspaceRoot;
+        _normalizedWorkspaceRoot = !string.IsNullOrWhiteSpace(workspaceRoot)
+            ? Path.GetFullPath(workspaceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar
+            : null;
         if (_analyzerFactory is not null) {
             _analyzer = _analyzerFactory(rimworldPath, workspaceRoot);
         }
@@ -336,10 +355,7 @@ public sealed class LspServer {
 
     private async Task RepublishAllOpenDocumentsAsync(CancellationToken ct) {
         foreach (var (uri, doc) in _documents) {
-            var diagnostics = _analyzer.Diagnose(doc)
-                .Select(d => ToLspDiagnostic(doc, d))
-                .ToArray();
-            await PublishDiagnosticsAsync(uri, diagnostics, ct);
+            await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, _analyzer.Diagnose(doc)), ct);
         }
     }
 
@@ -428,11 +444,7 @@ public sealed class LspServer {
             return;
         }
 
-        var diagnostics = _analyzer.Diagnose(doc)
-            .Select(d => ToLspDiagnostic(doc, d))
-            .ToArray();
-
-        await PublishDiagnosticsAsync(uri, diagnostics, ct);
+        await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, _analyzer.Diagnose(doc)), ct);
     }
 
     private void ReloadClosedDocumentIntoIndex(string uri) {
@@ -451,42 +463,53 @@ public sealed class LspServer {
     }
 
     private bool IsInsideWorkspace(string uri) {
-        if (string.IsNullOrWhiteSpace(_workspaceRoot)) return true;
+        if (_normalizedWorkspaceRoot is null) return true;
         var localPath = UriToLocalPath(uri);
         if (localPath is null) return false;
-        var fullRoot = Path.GetFullPath(_workspaceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var fullPath = Path.GetFullPath(localPath);
-        return fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        return fullPath.StartsWith(_normalizedWorkspaceRoot, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static LspDiagnostic ToLspDiagnostic(XmlDocument doc, AnalysisDiagnostic d) =>
-        new(
+    private static LspDiagnostic[] ConvertDiagnostics(XmlDocument doc, IReadOnlyList<AnalysisDiagnostic> diagnostics) {
+        if (diagnostics.Count == 0) return [];
+        var result = new LspDiagnostic[diagnostics.Count];
+        for (var i = 0; i < diagnostics.Count; i++) {
+            result[i] = ToLspDiagnostic(doc, diagnostics[i]);
+        }
+        return result;
+    }
+
+    private static LspDiagnostic ToLspDiagnostic(XmlDocument doc, AnalysisDiagnostic d) {
+        int[]? tags = null;
+        if (d.Tags is { Count: > 0 } srcTags) {
+            tags = new int[srcTags.Count];
+            for (var i = 0; i < srcTags.Count; i++) {
+                tags[i] = (int)srcTags[i];
+            }
+        }
+
+        return new LspDiagnostic(
             LspRange.FromCore(doc.Source.GetRange(d.Span)),
             (int)d.Severity,
             d.Code,
             "papyra",
             d.Message,
-            d.Tags is { Count: > 0 } ? d.Tags.Select(t => (int)t).ToArray() : null);
+            tags);
+    }
 
     private Task PublishDiagnosticsAsync(string uri, LspDiagnostic[] diagnostics, CancellationToken ct) =>
         _transport.WriteMessageAsync(
-            new JsonRpcNotification("2.0", "textDocument/publishDiagnostics", new {
-                uri,
-                diagnostics
-            }),
-            LspJson.Options,
-            ct);
-
-    private Task SendResultAsync(JsonElement id, object? result, CancellationToken ct) =>
-        _transport.WriteMessageAsync(
-            new JsonRpcResponse("2.0", id.Clone(), result),
-            LspJson.Options,
+            new JsonRpcNotification<LspPublishDiagnosticsParams>(
+                "2.0",
+                "textDocument/publishDiagnostics",
+                new LspPublishDiagnosticsParams(uri, diagnostics)),
+            LspJsonContext.Default.JsonRpcNotificationLspPublishDiagnosticsParams,
             ct);
 
     private Task SendErrorAsync(JsonElement id, int code, string message, CancellationToken ct) =>
         _transport.WriteMessageAsync(
             new JsonRpcErrorResponse("2.0", id.Clone(), new JsonRpcErrorObject(code, message)),
-            LspJson.Options,
+            LspJsonContext.Default.JsonRpcErrorResponse,
             ct);
 
     private static LspPosition ReadPosition(JsonElement pos) =>

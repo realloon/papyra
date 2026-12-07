@@ -16,6 +16,8 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
     private readonly Dictionary<string, SchemaField> _fields = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SchemaField> _aliases = new(StringComparer.OrdinalIgnoreCase);
     private Action<SchemaType>? _populate = populate;
+    private HashSet<string>? _enumValueSet;
+    private SchemaField[]? _sortedFields;
 
     public required string Name { get; init; }
     public string? FullName { get; init; }
@@ -78,6 +80,7 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
         string? declaringType = null,
         bool isFromMod = false) {
         Fields[name] = new SchemaField(name, type, defaultValue, description, declaringType, isFromMod);
+        _sortedFields = null;
         return this;
     }
 
@@ -89,7 +92,7 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
             return true;
         }
 
-        if (_aliases.TryGetValue(elementName, out field!)) {
+        if (_aliases.Count > 0 && _aliases.TryGetValue(elementName, out field!)) {
             isAlias = true;
             return true;
         }
@@ -98,10 +101,41 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
         return false;
     }
 
+    public SchemaField[] GetSortedFields() {
+        EnsurePopulated();
+        var cached = _sortedFields;
+        if (cached is not null) return cached;
+
+        var arr = new SchemaField[_fields.Count];
+        var idx = 0;
+        foreach (var field in _fields.Values) {
+            arr[idx++] = field;
+        }
+        Array.Sort(arr, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        _sortedFields = arr;
+        return arr;
+    }
+
+    public bool ContainsEnumValue(string token) => ContainsEnumValue(token.AsSpan());
+
+    public bool ContainsEnumValue(ReadOnlySpan<char> token) {
+        if (EnumValues is null) return true;
+        var set = _enumValueSet;
+        if (set is null) {
+            set = new HashSet<string>(EnumValues.Count, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < EnumValues.Count; i++) {
+                set.Add(EnumValues[i]);
+            }
+            _enumValueSet = set;
+        }
+        return set.GetAlternateLookup<ReadOnlySpan<char>>().Contains(token);
+    }
+
     private void EnsurePopulated() {
         var populate = _populate;
         if (populate is null) return;
         _populate = null;
+        _sortedFields = null;
         populate(this);
     }
 }

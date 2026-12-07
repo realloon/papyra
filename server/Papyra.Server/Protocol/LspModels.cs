@@ -2,6 +2,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Papyra.Server.Text;
 
 namespace Papyra.Server.Protocol;
@@ -9,7 +10,8 @@ namespace Papyra.Server.Protocol;
 public static class LspJson {
     public static readonly JsonSerializerOptions Options = new() {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        TypeInfoResolver = JsonTypeInfoResolver.Combine(LspJsonContext.Default, new DefaultJsonTypeInfoResolver())
     };
 }
 
@@ -61,6 +63,31 @@ public sealed record LspCompletionItem(
     string? SortText = null,
     LspCommand? Command = null);
 
+public sealed record LspTextDocumentSyncOptions(bool OpenClose, int Change);
+
+public sealed record LspCompletionOptions(string[] TriggerCharacters);
+
+public sealed record LspCodeActionOptions(string[] CodeActionKinds);
+
+public sealed record LspServerCapabilities(
+    LspTextDocumentSyncOptions TextDocumentSync,
+    bool HoverProvider,
+    bool DefinitionProvider,
+    bool ReferencesProvider,
+    LspCompletionOptions CompletionProvider,
+    LspCodeActionOptions CodeActionProvider);
+
+public sealed record LspServerInfo(string Name, string Version);
+
+public sealed record LspInitializeResult(LspServerCapabilities Capabilities, LspServerInfo ServerInfo);
+
+public sealed record LspPublishDiagnosticsParams(string Uri, LspDiagnostic[] Diagnostics);
+
+public sealed record JsonRpcResponse<T>(
+    string Jsonrpc,
+    JsonElement Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] T Result);
+
 public sealed record JsonRpcResponse(
     string Jsonrpc,
     JsonElement Id,
@@ -73,7 +100,26 @@ public sealed record JsonRpcErrorResponse(
     JsonElement Id,
     JsonRpcErrorObject Error);
 
+public sealed record JsonRpcNotification<T>(
+    string Jsonrpc,
+    string Method,
+    T Params);
+
 public sealed record JsonRpcNotification(
     string Jsonrpc,
     string Method,
     object Params);
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(JsonRpcResponse<LspInitializeResult>))]
+[JsonSerializable(typeof(JsonRpcResponse<LspLocation?>))]
+[JsonSerializable(typeof(JsonRpcResponse<List<LspLocation>>))]
+[JsonSerializable(typeof(JsonRpcResponse<LspHover?>))]
+[JsonSerializable(typeof(JsonRpcResponse<List<LspCompletionItem>>))]
+[JsonSerializable(typeof(JsonRpcResponse<List<LspCodeAction>>))]
+[JsonSerializable(typeof(JsonRpcResponse<object?>))]
+[JsonSerializable(typeof(JsonRpcErrorResponse))]
+[JsonSerializable(typeof(JsonRpcNotification<LspPublishDiagnosticsParams>))]
+internal sealed partial class LspJsonContext : JsonSerializerContext;

@@ -445,4 +445,149 @@ public sealed class InheritanceTests {
         // 4. Vanilla DefRef (Crafting) does not return partial references
         Assert.Empty(analyzer.FindReferences(itemDoc, itemDoc.Source.GetPosition(skillOffset + 2)));
     }
+
+    [Fact]
+    public void ScansVanillaXmlWithBomNonAsciiNamedConcreteDefsAndSkipsLists() {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"papyra-scanner-test-{Guid.NewGuid():N}");
+        var coreDefs = Path.Combine(tempRoot, "RimWorld", "Data", "Core", "Defs");
+        var cacheDir = Path.Combine(tempRoot, "Cache");
+        Directory.CreateDirectory(coreDefs);
+
+        try {
+            File.WriteAllText(Path.Combine(tempRoot, "RimWorld", "Version.txt"), "1.7.0001");
+            const string xml = """
+                <Defs>
+                  <ThingDef Name="NamedConcrete" Abstract="False">
+                    <defName>Item_NamedConcrete</defName>
+                    <label>中文标签</label>
+                    <stackLimit>42</stackLimit>
+                    <weaponTags>
+                      <li>TagA</li>
+                    </weaponTags>
+                    <graphicData Inherit="False">
+                      <drawSize>1.5</drawSize>
+                    </graphicData>
+                  </ThingDef>
+                  <ThingDef>
+                    <!-- 中文注释 --><defName>Item_AfterUnicode</defName>
+                    <label>after unicode</label>
+                  </ThingDef>
+                </Defs>
+                """;
+            // Write with UTF-8 BOM
+            File.WriteAllText(Path.Combine(coreDefs, "Unicode.xml"), xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            var env = new RimWorldEnvironment(Path.Combine(tempRoot, "RimWorld"), "Assembly-CSharp.dll", "1.7", []);
+            var cold = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(cold.UsedVanillaCache);
+            Assert.Equal(1, cold.VanillaNamedDefCount);
+            Assert.Equal(2, cold.VanillaDefCount);
+
+            var afterUnicode = cold.FindDefSingleTag("Item_AfterUnicode", "ThingDef");
+            Assert.NotNull(afterUnicode);
+            Assert.Equal("after unicode", afterUnicode.Label);
+            // Verify UTF-16 column matches SourceText/XmlParser after non-ASCII comment on the same line
+            var expectedCol = new SourceText(xml).GetPosition(xml.IndexOf("Item_AfterUnicode", StringComparison.Ordinal)).Character;
+            Assert.Equal(expectedCol, afterUnicode.DefNameRange.Start.Character);
+
+            // Warm load from v4 cache exercises lazy Element tree deserialization
+            var warm = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.True(warm.UsedVanillaCache);
+            var named = warm.FindByName("NamedConcrete");
+            Assert.NotNull(named);
+            Assert.Equal("42", named.Element.Children.First(c => c.Name == "stackLimit").InnerText);
+            var weaponTags = Assert.Single(named.Element.Children, c => c.Name == "weaponTags");
+            Assert.False(weaponTags.HasChildren);
+            Assert.True(weaponTags.HasOmittedChildren);
+
+            // Verify skipped <li> container is NOT misreported as inheriting "" in hover, completion, or diagnostics
+            var childXml = "<Defs>\n  <ThingDef ParentName=\"NamedConcrete\">\n    <weaponTags><li>TagB</li></weaponTags>\n    <\n  </ThingDef>\n</Defs>";
+            var childDoc = XmlParser.Parse(childXml);
+            var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: warm);
+            var weaponTagsOffset = childXml.IndexOf("weaponTags", StringComparison.Ordinal) + 2;
+            var weaponTagsHover = analyzer.Hover(childDoc, childDoc.Source.GetPosition(weaponTagsOffset));
+            Assert.NotNull(weaponTagsHover);
+            Assert.DoesNotContain("Inherited from", weaponTagsHover.Markdown);
+
+            // Flip a byte inside the lazy element tree payload in the cache file -> checksum rejects and falls back cleanly
+            foreach (var bin in Directory.EnumerateFiles(cacheDir, "*.bin")) {
+                var raw = File.ReadAllBytes(bin);
+                raw[raw.Length / 2] ^= 0xFF;
+                File.WriteAllBytes(bin, raw);
+            }
+            var afterBitFlip = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+            Assert.False(afterBitFlip.UsedVanillaCache);
+            Assert.Equal(1, afterBitFlip.VanillaNamedDefCount);
+            Assert.Equal(2, afterBitFlip.VanillaDefCount);
+        } finally {
+            if (Directory.Exists(tempRoot)) {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ScansNestedSameNameTagsAndLoosePreFilterAttributesAccurately() {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"papyra-nested-test-{Guid.NewGuid():N}");
+        var coreDefs = Path.Combine(tempRoot, "RimWorld", "Data", "Core", "Defs");
+        var cacheDir = Path.Combine(tempRoot, "Cache");
+        Directory.CreateDirectory(coreDefs);
+
+        try {
+            File.WriteAllText(Path.Combine(tempRoot, "RimWorld", "Version.txt"), "1.7.0002");
+
+            // File 1: nested same-name tags (<li><li>...</li></li> and <node><node>...</node></node>) + <defName MayRequire=...>
+            File.WriteAllText(Path.Combine(coreDefs, "Nested.xml"), """
+                <Defs>
+                  <ThingDef Name="BaseWithNestedLi" Abstract="True">
+                    <nestedList>
+                      <li><li>a</li><li>b</li></li>
+                    </nestedList>
+                    <stackLimit>15</stackLimit>
+                  </ThingDef>
+                  <ThingDef>
+                    <defName MayRequire="Ludeon.RimWorld.Royalty">Item_WithAttrDefName</defName>
+                    <node><node>inner</node><after>x</after></node>
+                    <label>nested label</label>
+                  </ThingDef>
+                  <ThingDef>
+                    <defName>Item_AfterNested</defName>
+                  </ThingDef>
+                </Defs>
+                """);
+
+            // File 2: lowercase `name = "..."` with spaces around `=` and no <defName>
+            File.WriteAllText(Path.Combine(coreDefs, "LowercaseName.xml"), """
+                <Defs>
+                  <ThingDef name = "LowerBase" Abstract="True">
+                    <stackLimit>33</stackLimit>
+                  </ThingDef>
+                </Defs>
+                """);
+
+            var env = new RimWorldEnvironment(Path.Combine(tempRoot, "RimWorld"), "Assembly-CSharp.dll", "1.7", []);
+            var index = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
+
+            Assert.Equal(2, index.VanillaNamedDefCount);
+            Assert.Equal(2, index.VanillaDefCount);
+
+            var baseNested = index.FindByName("BaseWithNestedLi");
+            Assert.NotNull(baseNested);
+            Assert.Equal("15", baseNested.Element.Children.First(c => c.Name == "stackLimit").InnerText);
+
+            var withAttr = index.FindDefSingleTag("Item_WithAttrDefName", "ThingDef");
+            Assert.NotNull(withAttr);
+            Assert.Equal("nested label", withAttr.Label);
+
+            Assert.NotNull(index.FindDefSingleTag("Item_AfterNested", "ThingDef"));
+
+            var lowerBase = index.FindByName("LowerBase");
+            Assert.NotNull(lowerBase);
+            Assert.Equal("33", lowerBase.Element.Children.First(c => c.Name == "stackLimit").InnerText);
+        } finally {
+            if (Directory.Exists(tempRoot)) {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

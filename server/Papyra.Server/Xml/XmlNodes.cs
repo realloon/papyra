@@ -10,6 +10,9 @@ public sealed record XmlAttribute(
     TextSpan FullSpan);
 
 public sealed class XmlElement {
+    private List<XmlAttribute>? _attributes;
+    private List<XmlElement>? _children;
+
     public required string Name { get; init; }
     public required TextSpan NameSpan { get; init; }
     public required TextSpan OpenTagSpan { get; set; }
@@ -21,9 +24,14 @@ public sealed class XmlElement {
     public bool IsSelfClosing { get; set; }
     public bool IsOpenTagComplete { get; set; }
     public bool IsClosed { get; set; }
+    public bool HasOmittedChildren { get; set; }
     public XmlElement? Parent { get; init; }
-    public List<XmlAttribute> Attributes { get; } = [];
-    public List<XmlElement> Children { get; } = [];
+
+    public bool HasAttributes => _attributes is { Count: > 0 };
+    public bool HasChildren => _children is { Count: > 0 };
+    public List<XmlAttribute> Attributes => _attributes ??= [];
+    public List<XmlElement> Children => _children ??= [];
+
     public TextSpan? InnerTextSpan { get; set; }
     public string? InnerText { get; set; }
 }
@@ -32,11 +40,11 @@ public sealed class XmlDocument {
     public required SourceText Source { get; init; }
     public List<XmlElement> Roots { get; } = [];
 
-    public XmlElement? Root => Roots.FirstOrDefault();
+    public XmlElement? Root => Roots.Count > 0 ? Roots[0] : null;
 
     public XmlElement? FindElementAt(int offset) {
-        foreach (var root in Roots) {
-            var match = FindElementRecursive(root, offset);
+        for (var i = 0; i < Roots.Count; i++) {
+            var match = FindElementRecursive(Roots[i], offset);
             if (match is not null) return match;
         }
         return null;
@@ -47,9 +55,41 @@ public sealed class XmlDocument {
             return null;
         }
 
-        foreach (var child in element.Children) {
-            var match = FindElementRecursive(child, offset);
-            if (match is not null) return match;
+        if (!element.HasChildren) {
+            return element;
+        }
+
+        var children = element.Children;
+        var count = children.Count;
+        if (count <= 8) {
+            for (var i = 0; i < count; i++) {
+                var child = children[i];
+                if (child.FullSpan.ContainsInclusive(offset)) {
+                    return FindElementRecursive(child, offset);
+                }
+            }
+            return element;
+        }
+
+        // Binary search for the rightmost child with OpenTagSpan.Start <= offset
+        int lo = 0, hi = count - 1, candidate = -1;
+        while (lo <= hi) {
+            var mid = lo + ((hi - lo) >> 1);
+            if (children[mid].OpenTagSpan.Start <= offset) {
+                candidate = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        if (candidate >= 0) {
+            if (candidate > 0 && children[candidate - 1].FullSpan.ContainsInclusive(offset)) {
+                return FindElementRecursive(children[candidate - 1], offset);
+            }
+            if (children[candidate].FullSpan.ContainsInclusive(offset)) {
+                return FindElementRecursive(children[candidate], offset);
+            }
         }
 
         return element;

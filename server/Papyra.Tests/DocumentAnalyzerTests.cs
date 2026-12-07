@@ -146,6 +146,28 @@ public sealed class DocumentAnalyzerTests {
         Assert.Equal("<Defs><ThingDef><label>X</label></ThingDef></Defs>", result);
     }
 
+    [Fact]
+    public void RejectsCommaOnlyFlagsEnumValuesAndAcceptsValidCombinations() {
+        var schema = TestSchemas.CreateMinimalDefs();
+        var flagsEnum = new Papyra.Server.Schema.SchemaType {
+            Name = "TestFlags",
+            Kind = Papyra.Server.Schema.SchemaTypeKind.Enum,
+            EnumValues = ["None", "Alpha", "Beta"],
+            IsFlagsEnum = true
+        };
+        schema.RootType.Fields["ThingDef"].Type.WithField("flags", flagsEnum);
+        var analyzer = new DocumentAnalyzer(schema);
+
+        Assert.Contains(
+            analyzer.Diagnose(XmlParser.Parse("<Defs><ThingDef><flags>,</flags></ThingDef></Defs>")),
+            d => d.Code == "PAP015");
+        Assert.Contains(
+            analyzer.Diagnose(XmlParser.Parse("<Defs><ThingDef><flags>, ,</flags></ThingDef></Defs>")),
+            d => d.Code == "PAP015");
+        Assert.Empty(
+            analyzer.Diagnose(XmlParser.Parse("<Defs><ThingDef><flags>Alpha, Beta</flags></ThingDef></Defs>")));
+    }
+
     private static string ApplyEdits(string text, IReadOnlyList<TextEdit> edits) {
         var result = text;
         foreach (var edit in edits.OrderByDescending(e => e.Span.Start)) {

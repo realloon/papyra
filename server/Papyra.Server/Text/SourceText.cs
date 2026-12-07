@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Papyra.Server.Text;
 
 public readonly record struct TextPosition(int Line, int Character);
@@ -12,47 +14,60 @@ public readonly record struct TextSpan(int Start, int End) {
 
 public readonly record struct TextRange(TextPosition Start, TextPosition End);
 
-public sealed class SourceText {
-    private readonly int[] _lineStarts;
+public sealed class SourceText(string content) {
+    private static readonly SearchValues<char> NewLineChars = SearchValues.Create('\r', '\n');
 
-    public string Content { get; }
+    private int[]? _lineStarts;
+
+    public string Content { get; } = content;
     public int Length => Content.Length;
 
-    public SourceText(string content) {
-        Content = content;
-        var starts = new List<int> { 0 };
-        for (var i = 0; i < content.Length; i++) {
-            if (content[i] == '\r') {
-                if (i + 1 < content.Length && content[i + 1] == '\n') {
-                    i++;
-                }
+    private int[] LineStarts => _lineStarts ??= ComputeLineStarts(Content);
 
-                starts.Add(i + 1);
-            } else if (content[i] == '\n') {
-                starts.Add(i + 1);
+    private static int[] ComputeLineStarts(string content) {
+        var span = content.AsSpan();
+        var starts = new List<int>(Math.Max(4, content.Length / 40 + 2)) { 0 };
+        var pos = 0;
+
+        while (pos < span.Length) {
+            var rel = span[pos..].IndexOfAny(NewLineChars);
+            if (rel < 0) break;
+
+            pos += rel;
+            if (span[pos] == '\r') {
+                pos++;
+                if (pos < span.Length && span[pos] == '\n') {
+                    pos++;
+                }
+            } else {
+                pos++;
             }
+
+            starts.Add(pos);
         }
 
-        _lineStarts = starts.ToArray();
+        return starts.ToArray();
     }
 
     public TextPosition GetPosition(int offset) {
+        var lineStarts = LineStarts;
         offset = Math.Clamp(offset, 0, Content.Length);
-        var line = Array.BinarySearch(_lineStarts, offset);
+        var line = Array.BinarySearch(lineStarts, offset);
         if (line < 0) {
             line = ~line - 1;
         }
 
-        return new TextPosition(line, offset - _lineStarts[line]);
+        return new TextPosition(line, offset - lineStarts[line]);
     }
 
     public int GetOffset(TextPosition position) {
-        if (_lineStarts.Length == 0) return 0;
-        var line = Math.Clamp(position.Line, 0, _lineStarts.Length - 1);
-        var lineStart = _lineStarts[line];
-        var nextLineStart = line + 1 < _lineStarts.Length ? _lineStarts[line + 1] : Content.Length;
+        var lineStarts = LineStarts;
+        if (lineStarts.Length == 0) return 0;
+        var line = Math.Clamp(position.Line, 0, lineStarts.Length - 1);
+        var lineStart = lineStarts[line];
+        var nextLineStart = line + 1 < lineStarts.Length ? lineStarts[line + 1] : Content.Length;
         var maxOffset = nextLineStart;
-        if (line + 1 < _lineStarts.Length) {
+        if (line + 1 < lineStarts.Length) {
             if (maxOffset > lineStart && Content[maxOffset - 1] == '\n') maxOffset--;
             if (maxOffset > lineStart && Content[maxOffset - 1] == '\r') maxOffset--;
         }

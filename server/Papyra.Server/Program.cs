@@ -20,11 +20,26 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
         return emptyAnalyzer;
     }
 
-    var result = RimWorldSchemaLoader.Load(env);
+    // Load DLL schema and XML inheritance index concurrently
+    var schemaTask = Task.Run(() => RimWorldSchemaLoader.Load(env));
+    DefInheritanceIndex inheritance;
+    RimWorldLoadResult result;
+    try {
+        inheritance = DefInheritanceIndex.Load(env, workspaceRoot, deferModDefRefs: true);
+    } catch {
+        // Ensure schemaTask is observed and any loaded PEReader resources are disposed on failure
+        try {
+            schemaTask.GetAwaiter().GetResult().Dispose();
+        } catch {
+            // Suppress secondary exception so the primary failure propagates
+        }
+        throw;
+    }
+
+    result = schemaTask.GetAwaiter().GetResult();
     loadedResults.Add(result);
     lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
-
-    var inheritance = DefInheritanceIndex.Load(env, workspaceRoot, schema: result.Schema);
+    inheritance.AttachSchemaAndExtractModDefRefs(result.Schema);
 
     var modNames = env.ModAssemblyPaths.Count > 0
         ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))

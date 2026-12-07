@@ -1,231 +1,353 @@
+using System.Buffers.Binary;
 using System.Globalization;
-using Mono.Cecil;
-using Mono.Cecil.Cil;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 
 namespace Papyra.Server.RimWorld;
 
 internal static class CtorDefaultExtractor {
-    public static Dictionary<string, string> ExtractDefaults(TypeDefinition type) {
-        var defaults = new Dictionary<string, string>(StringComparer.Ordinal);
-        var chain = new Stack<TypeDefinition>();
+    public static void ExtractOwnDefaults(
+        LoadedModule module,
+        TypeDefinition typeDef,
+        Func<MetaTypeRef, TypeEntry?> resolveTypeRef,
+        Func<TypeEntry, long, string?> formatEnumValue,
+        Dictionary<string, string> defaults) {
+        var reader = module.Reader;
 
-        for (var cur = type; cur is not null && cur.FullName != "System.Object"; cur = ResolveSafe(cur.BaseType)) {
-            chain.Push(cur);
+        MethodDefinitionHandle ctorHandle = default;
+        foreach (var mh in typeDef.GetMethods()) {
+            var method = reader.GetMethodDefinition(mh);
+            if ((method.Attributes & MethodAttributes.Static) != 0) continue;
+            if ((method.Attributes & MethodAttributes.RTSpecialName) == 0) continue;
+            if (!reader.StringComparer.Equals(method.Name, ".ctor")) continue;
+            if (method.RelativeVirtualAddress == 0) continue;
+
+            // Check parameterless signature: header byte followed by ParamCount == 0
+            var sig = reader.GetBlobReader(method.Signature);
+            _ = sig.ReadSignatureHeader();
+            if (sig.ReadCompressedInteger() != 0) continue;
+
+            ctorHandle = mh;
+            break;
         }
 
-        while (chain.Count > 0) {
-            var current = chain.Pop();
-            ExtractFromTypeCtor(current, defaults);
-        }
+        if (ctorHandle.IsNil) return;
 
-        return defaults;
+        var ctorDef = reader.GetMethodDefinition(ctorHandle);
+        var body = module.PeReader.GetMethodBody(ctorDef.RelativeVirtualAddress);
+        var il = body.GetILBytes();
+        if (il is null || il.Length == 0) return;
+
+        ScanCtorIl(il, module, resolveTypeRef, formatEnumValue, defaults);
     }
 
-    private static void ExtractFromTypeCtor(TypeDefinition type, Dictionary<string, string> defaults) {
-        var ctor = type.Methods.FirstOrDefault(m =>
-            m.IsConstructor && !m.IsStatic && m.Parameters.Count == 0 && m.HasBody);
+    public static string? GetClrDefault(
+        MetaTypeRef fieldType,
+        Func<MetaTypeRef, TypeEntry?> resolveTypeRef,
+        Func<TypeEntry, long, string?> formatEnumValue) {
+        if (fieldType.IsNullable) return null; // Nullable<T> defaults to null
 
-        if (ctor is null) return;
-
-        var instructions = ctor.Body.Instructions;
-        for (var i = 0; i < instructions.Count; i++) {
-            var instr = instructions[i];
-
-            // Stop conservatively at any branch or switch to avoid misreporting conditional assignments.
-            if (IsBranch(instr.OpCode)) {
-                break;
-            }
-
-            if (instr.OpCode != OpCodes.Ldarg_0) continue;
-            if (i + 2 >= instructions.Count) continue;
-
-            var valueInstr = instructions[i + 1];
-            var nextIndex = i + 2;
-
-            // Optional numeric conversion (e.g. ldc.i4.1; conv.r4; stfld)
-            if (nextIndex < instructions.Count && IsNumericConversion(instructions[nextIndex].OpCode)) {
-                nextIndex++;
-            }
-
-            if (nextIndex >= instructions.Count) continue;
-            var storeInstr = instructions[nextIndex];
-            if (storeInstr.OpCode != OpCodes.Stfld) continue;
-            if (storeInstr.Operand is not FieldReference fieldRef) continue;
-
-            if (TryFormatConstant(valueInstr, fieldRef.FieldType, out var formatted)) {
-                defaults[fieldRef.Name] = formatted;
-                i = nextIndex;
-            }
+        if (fieldType.Kind == MetaTypeKind.Primitive) {
+            return fieldType.PrimitiveType switch {
+                PrimitiveTypeCode.Boolean => "false",
+                PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or
+                PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 or
+                PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or
+                PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 => "0",
+                PrimitiveTypeCode.Single or PrimitiveTypeCode.Double => "0",
+                _ => null
+            };
         }
-    }
 
-    public static string? GetClrDefault(TypeReference fieldType) {
-        var unwrapped = UnwrapNullable(fieldType);
-        if (unwrapped is null) return null; // Nullable<T> defaults to null
-
-        var fullName = unwrapped.FullName;
-        if (fullName == "System.Boolean") return "false";
-        if (IsIntegerType(fullName)) return "0";
-        if (IsFloatType(fullName)) return "0";
-
-        var resolved = ResolveSafe(unwrapped);
-        if (resolved is { IsEnum: true }) {
-            return FormatEnumValue(resolved, 0);
+        if (fieldType.Kind == MetaTypeKind.Named) {
+            if (fieldType.FullName == "System.Decimal") return "0";
+            var resolved = resolveTypeRef(fieldType);
+            if (resolved is { IsEnum: true }) {
+                return formatEnumValue(resolved, 0);
+            }
         }
 
         return null;
     }
 
-    private static bool TryFormatConstant(Instruction valueInstr, TypeReference fieldType, out string formatted) {
-        formatted = "";
+    private readonly struct DecodedValue {
+        public readonly byte Kind; // 1 = string, 2 = int64, 3 = float, 4 = double
+        public readonly string? StringVal;
+        public readonly long IntVal;
+        public readonly float FloatVal;
+        public readonly double DoubleVal;
 
-        var unwrapped = UnwrapNullable(fieldType);
-        var effectiveType = unwrapped ?? fieldType;
-        var fullName = effectiveType.FullName;
+        private DecodedValue(byte kind, string? s, long i, float f, double d) {
+            Kind = kind;
+            StringVal = s;
+            IntVal = i;
+            FloatVal = f;
+            DoubleVal = d;
+        }
 
-        if (valueInstr.OpCode == OpCodes.Ldstr && valueInstr.Operand is string str) {
-            if (fullName is "System.String" or "Verse.TaggedString") {
-                formatted = str;
+        public static DecodedValue Str(string s) => new(1, s, 0, 0, 0);
+        public static DecodedValue Int(long i) => new(2, null, i, 0, 0);
+        public static DecodedValue Flt(float f) => new(3, null, 0, f, 0);
+        public static DecodedValue Dbl(double d) => new(4, null, 0, 0, d);
+    }
+
+    private static void ScanCtorIl(
+        byte[] il,
+        LoadedModule module,
+        Func<MetaTypeRef, TypeEntry?> resolveTypeRef,
+        Func<TypeEntry, long, string?> formatEnumValue,
+        Dictionary<string, string> defaults) {
+        var reader = module.Reader;
+        var span = il.AsSpan();
+        var pos = 0;
+
+        while (pos < span.Length) {
+            var op = span[pos];
+
+            // Stop conservatively at any branch or switch to avoid misreporting conditional assignments.
+            if (IsBranchOpcode(op)) {
+                break;
+            }
+
+            // Match: ldarg.0 (0x02) -> constant load -> [optional conv.*] -> stfld (0x7D)
+            if (op == 0x02 && pos + 1 < span.Length) {
+                var valPos = pos + 1;
+                if (TryReadConstant(span, ref valPos, reader, out var decoded)) {
+                    // Optional numeric conversion
+                    if (valPos < span.Length && IsNumericConversion(span[valPos])) {
+                        valPos++;
+                    }
+
+                    if (valPos + 5 <= span.Length && span[valPos] == 0x7D) {
+                        var fieldToken = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(valPos + 1, 4));
+                        if (TryResolveFieldInfo(module, fieldToken, out var fieldName, out var fieldType) &&
+                            TryFormatConstant(decoded, fieldType, resolveTypeRef, formatEnumValue, out var formatted)) {
+                            defaults[fieldName] = formatted;
+                            pos = valPos + 5;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if (!AdvanceInstruction(span, ref pos)) {
+                break;
+            }
+        }
+    }
+
+    private static bool TryReadConstant(
+        ReadOnlySpan<byte> span,
+        ref int pos,
+        MetadataReader reader,
+        out DecodedValue value) {
+        value = default;
+        if (pos >= span.Length) return false;
+
+        var op = span[pos];
+        switch (op) {
+            case 0x15: value = DecodedValue.Int(-1); pos++; return true;
+            case 0x16: value = DecodedValue.Int(0); pos++; return true;
+            case 0x17: value = DecodedValue.Int(1); pos++; return true;
+            case 0x18: value = DecodedValue.Int(2); pos++; return true;
+            case 0x19: value = DecodedValue.Int(3); pos++; return true;
+            case 0x1A: value = DecodedValue.Int(4); pos++; return true;
+            case 0x1B: value = DecodedValue.Int(5); pos++; return true;
+            case 0x1C: value = DecodedValue.Int(6); pos++; return true;
+            case 0x1D: value = DecodedValue.Int(7); pos++; return true;
+            case 0x1E: value = DecodedValue.Int(8); pos++; return true;
+            case 0x1F:
+                if (pos + 2 > span.Length) return false;
+                value = DecodedValue.Int((sbyte)span[pos + 1]);
+                pos += 2;
+                return true;
+            case 0x20:
+                if (pos + 5 > span.Length) return false;
+                value = DecodedValue.Int(BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos + 1, 4)));
+                pos += 5;
+                return true;
+            case 0x21:
+                if (pos + 9 > span.Length) return false;
+                value = DecodedValue.Int(BinaryPrimitives.ReadInt64LittleEndian(span.Slice(pos + 1, 8)));
+                pos += 9;
+                return true;
+            case 0x22:
+                if (pos + 5 > span.Length) return false;
+                value = DecodedValue.Flt(BinaryPrimitives.ReadSingleLittleEndian(span.Slice(pos + 1, 4)));
+                pos += 5;
+                return true;
+            case 0x23:
+                if (pos + 9 > span.Length) return false;
+                value = DecodedValue.Dbl(BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(pos + 1, 8)));
+                pos += 9;
+                return true;
+            case 0x72: // ldstr
+                if (pos + 5 > span.Length) return false;
+                var strToken = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos + 1, 4));
+                var strHandle = MetadataTokens.UserStringHandle(strToken & 0x00FFFFFF);
+                value = DecodedValue.Str(reader.GetUserString(strHandle));
+                pos += 5;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryResolveFieldInfo(
+        LoadedModule module,
+        int token,
+        out string fieldName,
+        out MetaTypeRef fieldType) {
+        fieldName = "";
+        fieldType = default!;
+
+        try {
+            var handle = MetadataTokens.EntityHandle(token);
+            if (handle.Kind == HandleKind.FieldDefinition) {
+                var fd = module.Reader.GetFieldDefinition((FieldDefinitionHandle)handle);
+                fieldName = module.Reader.GetString(fd.Name);
+                fieldType = fd.DecodeSignature(module.SignatureProvider, null);
                 return true;
             }
 
+            if (handle.Kind == HandleKind.MemberReference) {
+                var mr = module.Reader.GetMemberReference((MemberReferenceHandle)handle);
+                if (mr.GetKind() != MemberReferenceKind.Field) return false;
+                fieldName = module.Reader.GetString(mr.Name);
+                fieldType = mr.DecodeFieldSignature(module.SignatureProvider, null);
+                return true;
+            }
+        } catch {
+            // Ignore malformed metadata tokens
+        }
+
+        return false;
+    }
+
+    private static bool TryFormatConstant(
+        DecodedValue decoded,
+        MetaTypeRef fieldType,
+        Func<MetaTypeRef, TypeEntry?> resolveTypeRef,
+        Func<TypeEntry, long, string?> formatEnumValue,
+        out string formatted) {
+        formatted = "";
+        if (fieldType.IsNullable) {
+            // Matches Cecil behavior: UnwrapNullable returned null -> effectiveType was Nullable<T>, whose FullName != primitive
             return false;
         }
 
-        if (TryReadInt64(valueInstr, out var intVal)) {
-            if (fullName == "System.Boolean") {
-                formatted = intVal != 0 ? "true" : "false";
+        if (decoded.Kind == 1) {
+            if ((fieldType.Kind == MetaTypeKind.Primitive && fieldType.PrimitiveType == PrimitiveTypeCode.String) ||
+                (fieldType.Kind == MetaTypeKind.Named && fieldType.FullName is "System.String" or "Verse.TaggedString")) {
+                formatted = decoded.StringVal!;
                 return true;
             }
+            return false;
+        }
 
-            if (IsIntegerType(fullName)) {
-                formatted = intVal.ToString(CultureInfo.InvariantCulture);
-                return true;
+        if (decoded.Kind == 2) {
+            var intVal = decoded.IntVal;
+            if (fieldType.Kind == MetaTypeKind.Primitive) {
+                switch (fieldType.PrimitiveType) {
+                    case PrimitiveTypeCode.Boolean:
+                        formatted = intVal != 0 ? "true" : "false";
+                        return true;
+                    case PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or
+                         PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 or
+                         PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or
+                         PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64:
+                        formatted = intVal.ToString(CultureInfo.InvariantCulture);
+                        return true;
+                    case PrimitiveTypeCode.Single or PrimitiveTypeCode.Double:
+                        formatted = ((double)intVal).ToString(CultureInfo.InvariantCulture);
+                        return true;
+                    default:
+                        return false;
+                }
             }
 
-            if (IsFloatType(fullName)) {
-                formatted = ((double)intVal).ToString(CultureInfo.InvariantCulture);
-                return true;
-            }
-
-            var resolved = ResolveSafe(effectiveType);
-            if (resolved is { IsEnum: true }) {
-                var enumName = FormatEnumValue(resolved, intVal);
-                if (enumName is not null) {
-                    formatted = enumName;
+            if (fieldType.Kind == MetaTypeKind.Named) {
+                if (fieldType.FullName == "System.Decimal") {
+                    formatted = ((double)intVal).ToString(CultureInfo.InvariantCulture);
                     return true;
+                }
+
+                var resolved = resolveTypeRef(fieldType);
+                if (resolved is { IsEnum: true }) {
+                    var enumName = formatEnumValue(resolved, intVal);
+                    if (enumName is not null) {
+                        formatted = enumName;
+                        return true;
+                    }
                 }
             }
 
             return false;
         }
 
-        if (valueInstr.OpCode == OpCodes.Ldc_R4 && valueInstr.Operand is float f) {
-            if (float.IsNaN(f) || float.IsInfinity(f)) return false;
-            formatted = f.ToString(CultureInfo.InvariantCulture);
+        if (decoded.Kind == 3) {
+            if (float.IsNaN(decoded.FloatVal) || float.IsInfinity(decoded.FloatVal)) return false;
+            formatted = decoded.FloatVal.ToString(CultureInfo.InvariantCulture);
             return true;
         }
 
-        if (valueInstr.OpCode == OpCodes.Ldc_R8 && valueInstr.Operand is double d) {
-            if (double.IsNaN(d) || double.IsInfinity(d)) return false;
-            formatted = d.ToString(CultureInfo.InvariantCulture);
+        if (decoded.Kind == 4) {
+            if (double.IsNaN(decoded.DoubleVal) || double.IsInfinity(decoded.DoubleVal)) return false;
+            formatted = decoded.DoubleVal.ToString(CultureInfo.InvariantCulture);
             return true;
         }
 
         return false;
     }
 
-    private static string? FormatEnumValue(TypeDefinition enumType, long rawValue) {
-        foreach (var field in enumType.Fields) {
-            if (!field.IsStatic || !field.HasConstant || field.Constant is null) continue;
-            try {
-                if (Convert.ToInt64(field.Constant, CultureInfo.InvariantCulture) == rawValue) {
-                    return field.Name;
-                }
-            } catch {
-                // Ignore non-convertible enum underlying constants
-            }
+    private static bool IsBranchOpcode(byte op) =>
+        (op >= 0x2B && op <= 0x45) || op == 0xDD || op == 0xDE;
+
+    private static bool IsNumericConversion(byte op) =>
+        (op >= 0x67 && op <= 0x6E) || op == 0x76 || (op >= 0xD1 && op <= 0xD6);
+
+    private static bool AdvanceInstruction(ReadOnlySpan<byte> span, ref int pos) {
+        var op = span[pos++];
+        if (op == 0xFE) {
+            if (pos >= span.Length) return false;
+            var op2 = span[pos++];
+            var size2 = op2 switch {
+                0x06 or 0x07 or 0x15 or 0x16 or 0x1C => 4,
+                0x09 or 0x0A or 0x0B or 0x0C or 0x0D or 0x0E => 2,
+                0x12 or 0x19 => 1,
+                _ => 0
+            };
+            pos += size2;
+            return pos <= span.Length;
         }
 
-        return null;
-    }
-
-    private static bool TryReadInt64(Instruction instr, out long value) {
-        switch (instr.OpCode.Code) {
-            case Code.Ldc_I4_M1:
-                value = -1;
-                return true;
-            case Code.Ldc_I4_0:
-                value = 0;
-                return true;
-            case Code.Ldc_I4_1:
-                value = 1;
-                return true;
-            case Code.Ldc_I4_2:
-                value = 2;
-                return true;
-            case Code.Ldc_I4_3:
-                value = 3;
-                return true;
-            case Code.Ldc_I4_4:
-                value = 4;
-                return true;
-            case Code.Ldc_I4_5:
-                value = 5;
-                return true;
-            case Code.Ldc_I4_6:
-                value = 6;
-                return true;
-            case Code.Ldc_I4_7:
-                value = 7;
-                return true;
-            case Code.Ldc_I4_8:
-                value = 8;
-                return true;
-            case Code.Ldc_I4_S:
-                value = Convert.ToInt64(instr.Operand, CultureInfo.InvariantCulture);
-                return true;
-            case Code.Ldc_I4:
-                value = Convert.ToInt64(instr.Operand, CultureInfo.InvariantCulture);
-                return true;
-            case Code.Ldc_I8:
-                value = Convert.ToInt64(instr.Operand, CultureInfo.InvariantCulture);
-                return true;
-            default:
-                value = 0;
-                return false;
-        }
-    }
-
-    private static bool IsBranch(OpCode opCode) =>
-        opCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch;
-
-    private static bool IsNumericConversion(OpCode opCode) => opCode.Code is
-        Code.Conv_I1 or Code.Conv_I2 or Code.Conv_I4 or Code.Conv_I8 or
-        Code.Conv_U1 or Code.Conv_U2 or Code.Conv_U4 or Code.Conv_U8 or
-        Code.Conv_R4 or Code.Conv_R8 or Code.Conv_R_Un;
-
-    private static TypeReference? UnwrapNullable(TypeReference type) {
-        if (type is GenericInstanceType git && git.ElementType.FullName == "System.Nullable`1") {
-            return null;
+        if (op == 0x45) {
+            // switch
+            if (pos + 4 > span.Length) return false;
+            var count = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos, 4));
+            pos += 4 + count * 4;
+            return pos <= span.Length;
         }
 
-        return type;
-    }
+        var size = op switch {
+            >= 0x0E and <= 0x13 => 1,
+            0x1F => 1,
+            >= 0x2B and <= 0x37 => 1,
+            0xDE => 1,
+            0x20 or 0x22 => 4,
+            0x27 or 0x28 or 0x29 => 4,
+            >= 0x38 and <= 0x44 => 4,
+            >= 0x6F and <= 0x75 => 4,
+            0x79 or 0x7B or 0x7C or 0x7D or 0x7E or 0x7F or 0x80 or 0x81 => 4,
+            0x8C or 0x8D or 0x8F => 4,
+            0xA3 or 0xA4 or 0xA5 => 4,
+            0xC2 or 0xC6 or 0xD0 or 0xDD => 4,
+            0x21 or 0x23 => 8,
+            _ => 0
+        };
 
-    private static bool IsIntegerType(string fullName) => fullName is
-        "System.Int32" or "System.Int64" or "System.Int16" or "System.SByte" or
-        "System.UInt32" or "System.UInt64" or "System.UInt16" or "System.Byte";
-
-    private static bool IsFloatType(string fullName) => fullName is
-        "System.Single" or "System.Double" or "System.Decimal";
-
-    private static TypeDefinition? ResolveSafe(TypeReference? typeRef) {
-        if (typeRef is null) return null;
-        try {
-            return typeRef.Resolve();
-        } catch {
-            return null;
-        }
+        pos += size;
+        return pos <= span.Length;
     }
 }
