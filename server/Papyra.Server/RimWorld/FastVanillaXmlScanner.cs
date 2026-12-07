@@ -75,14 +75,11 @@ internal static class FastVanillaXmlScanner {
                 var nameSpan = _data[nameStart.._pos];
                 var selfClosing = SkipOpenTagRemainder();
 
-                if (nameSpan.SequenceEqual("Defs"u8)) {
-                    if (!selfClosing) {
-                        ScanDefsChildren();
-                    }
-                    return;
+                if (nameSpan.SequenceEqual("Defs"u8) && !selfClosing) {
+                    ScanDefsChildren();
                 }
 
-                // Non-<Defs> root (e.g. Patch, ModMetaData) -> nothing to extract
+                // Non-<Defs> root (e.g. Patch, ModMetaData) or finished <Defs>
                 return;
             }
         }
@@ -239,16 +236,16 @@ internal static class FastVanillaXmlScanner {
                 }
 
                 outNamedDefs.Add(new NamedDefEntry(
-                    Name: nameAttr,
-                    ParentName: parentAttr,
-                    DefTagName: defTagName,
-                    IsAbstract: isAbstract,
-                    IsFromMod: false,
-                    SourceLabel: sourceLabel,
-                    Uri: uri,
-                    FilePath: filePath,
-                    NameRange: nameAttrRange,
-                    Element: defElem) {
+                    name: nameAttr,
+                    parentName: parentAttr,
+                    defTagName: defTagName,
+                    isAbstract: isAbstract,
+                    isFromMod: false,
+                    sourceLabel: sourceLabel,
+                    uri: uri,
+                    filePath: filePath,
+                    nameRange: nameAttrRange,
+                    element: defElem) {
                     CachedFileName = fileName
                 });
 

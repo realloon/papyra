@@ -1,4 +1,5 @@
 using Papyra.Server.Analysis;
+using Papyra.Server.Schema;
 using Papyra.Server.Text;
 using Papyra.Server.Xml;
 using Xunit;
@@ -149,9 +150,9 @@ public sealed class DocumentAnalyzerTests {
     [Fact]
     public void RejectsCommaOnlyFlagsEnumValuesAndAcceptsValidCombinations() {
         var schema = TestSchemas.CreateMinimalDefs();
-        var flagsEnum = new Papyra.Server.Schema.SchemaType {
+        var flagsEnum = new SchemaType {
             Name = "TestFlags",
-            Kind = Papyra.Server.Schema.SchemaTypeKind.Enum,
+            Kind = SchemaTypeKind.Enum,
             EnumValues = ["None", "Alpha", "Beta"],
             IsFlagsEnum = true
         };

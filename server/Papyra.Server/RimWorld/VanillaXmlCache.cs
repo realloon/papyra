@@ -142,22 +142,18 @@ internal static class VanillaXmlCache {
             // Build deduplicated file & string tables (including XML element/attribute names!)
             var fileIndexMap = new Dictionary<string, int>(StringComparer.Ordinal);
             var files = new List<(string FilePath, string Uri)>(512);
-            int InternFile(string filePath, string uri) {
-                if (fileIndexMap.TryGetValue(filePath, out var existing)) return existing;
-                var idx = files.Count;
-                fileIndexMap[filePath] = idx;
+            void InternFile(string filePath, string uri) {
+                if (fileIndexMap.ContainsKey(filePath)) return;
+                fileIndexMap[filePath] = files.Count;
                 files.Add((filePath, uri));
-                return idx;
             }
 
             var stringIndexMap = new Dictionary<string, int>(2048, StringComparer.Ordinal);
             var strings = new List<string>(2048);
-            int InternString(string value) {
-                if (stringIndexMap.TryGetValue(value, out var existing)) return existing;
-                var idx = strings.Count;
-                stringIndexMap[value] = idx;
+            void InternString(string value) {
+                if (stringIndexMap.ContainsKey(value)) return;
+                stringIndexMap[value] = strings.Count;
                 strings.Add(value);
-                return idx;
             }
 
             void InternElementStrings(XmlElement el) {

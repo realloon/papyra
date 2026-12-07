@@ -12,10 +12,7 @@ public static class XmlParser {
         for (var c = 'a'; c <= 'z'; c++) table[c] = 1;
         for (var c = 'A'; c <= 'Z'; c++) table[c] = 1;
         for (var c = '0'; c <= '9'; c++) table[c] = 1;
-        table['_'] = 1;
-        table['-'] = 1;
-        table['.'] = 1;
-        table[':'] = 1;
+        foreach (var c in "_-.:") table[c] = 1;
         return table;
     }
 

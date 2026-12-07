@@ -50,26 +50,26 @@ public sealed class NamedDefEntry {
     }
 
     public NamedDefEntry(
-        string Name,
-        string? ParentName,
-        string DefTagName,
-        bool IsAbstract,
-        bool IsFromMod,
-        string SourceLabel,
-        string Uri,
-        string FilePath,
-        TextRange NameRange,
-        XmlElement Element) {
-        this.Name = Name;
-        this.ParentName = ParentName;
-        this.DefTagName = DefTagName;
-        this.IsAbstract = IsAbstract;
-        this.IsFromMod = IsFromMod;
-        this.SourceLabel = SourceLabel;
-        this.Uri = Uri;
-        this.FilePath = FilePath;
-        this.NameRange = NameRange;
-        _element = Element;
+        string name,
+        string? parentName,
+        string defTagName,
+        bool isAbstract,
+        bool isFromMod,
+        string sourceLabel,
+        string uri,
+        string filePath,
+        TextRange nameRange,
+        XmlElement element) {
+        Name = name;
+        ParentName = parentName;
+        DefTagName = defTagName;
+        IsAbstract = isAbstract;
+        IsFromMod = isFromMod;
+        SourceLabel = sourceLabel;
+        Uri = uri;
+        FilePath = filePath;
+        NameRange = nameRange;
+        _element = element;
     }
 
     private NamedDefEntry(
@@ -1075,16 +1075,16 @@ public sealed partial class DefInheritanceIndex {
 
             if (nameAttr is not null && !string.IsNullOrWhiteSpace(nameAttr.Value)) {
                 namedOut.Add(new NamedDefEntry(
-                    Name: nameAttr.Value,
-                    ParentName: parentName,
-                    DefTagName: defElement.Name,
-                    IsAbstract: isAbstract,
-                    IsFromMod: isFromMod,
-                    SourceLabel: sourceLabel,
-                    Uri: uri,
-                    FilePath: filePath,
-                    NameRange: doc.Source.GetRange(nameAttr.ValueSpan ?? nameAttr.FullSpan),
-                    Element: defElement) {
+                    name: nameAttr.Value,
+                    parentName: parentName,
+                    defTagName: defElement.Name,
+                    isAbstract: isAbstract,
+                    isFromMod: isFromMod,
+                    sourceLabel: sourceLabel,
+                    uri: uri,
+                    filePath: filePath,
+                    nameRange: doc.Source.GetRange(nameAttr.ValueSpan ?? nameAttr.FullSpan),
+                    element: defElement) {
                     CachedFileName = fileName
                 });
             }

@@ -60,7 +60,6 @@ internal sealed class TypeEntry {
     public required LoadedModule Module { get; init; }
     public required TypeDefinitionHandle Handle { get; init; }
     public required string Name { get; init; }
-    public required string Namespace { get; init; }
     public required string FullName { get; init; }
     public required string XmlName { get; init; }
     public required string? BaseTypeFullName { get; init; }
@@ -500,7 +499,6 @@ public static class RimWorldSchemaLoader {
                         Module = module,
                         Handle = tdh,
                         Name = simpleName,
-                        Namespace = ns,
                         FullName = fullName,
                         XmlName = xmlName,
                         BaseTypeFullName = baseFull,
@@ -727,7 +725,6 @@ public static class RimWorldSchemaLoader {
                     Module = loaded,
                     Handle = tdh,
                     Name = simpleName,
-                    Namespace = ns,
                     FullName = fullName,
                     XmlName = xmlName,
                     BaseTypeFullName = baseFull,
