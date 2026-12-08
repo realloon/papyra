@@ -54,7 +54,7 @@ public sealed class LspServer(
                             HoverProvider: true, DefinitionProvider: true, ReferencesProvider: true,
                             new LspCompletionOptions(["<", "\"", " "]),
                             new LspCodeActionOptions(["quickfix"])),
-                        new LspServerInfo("Papyra", "0.4.1")),
+                        new LspServerInfo("Papyra", "0.4.2")),
                     LspJsonContext.Default.JsonRpcResponseLspInitializeResult, ct);
                 break;
 
