@@ -1,7 +1,7 @@
 {
   "name": "papyra",
   "displayName": "Papyra",
-  "description": "Language server for RimWorld Def XML files",
+  "description": "Language server for RimWorld XML files",
   "version": "0.4.2",
   "publisher": "papyra-dev",
   "license": "MIT",

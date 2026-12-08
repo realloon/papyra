@@ -169,6 +169,139 @@ public sealed class DocumentAnalyzerTests {
             analyzer.Diagnose(XmlParser.Parse("<Defs><ThingDef><flags>Alpha, Beta</flags></ThingDef></Defs>")));
     }
 
+    [Fact]
+    public void SuggestsAllRegisteredRootsForEmptyDocument() {
+        var analyzer = new DocumentAnalyzer(TestSchemas.CreateMultiRoot());
+        var items = analyzer.Complete(XmlParser.Parse("<"), new TextPosition(0, 1));
+
+        Assert.Equal(["Defs", "ModMetaData", "Patch"], items.Select(i => i.Label).ToArray());
+    }
+
+    [Fact]
+    public void ValidatesAndCompletesModMetaDataWithoutDefAttributeNoise() {
+        var analyzer = new DocumentAnalyzer(TestSchemas.CreateMultiRoot());
+        const string xml = """
+                           <ModMetaData>
+                             <packageId>Author.MyMod</packageId>
+                             <packageId>Author.Duplicate</packageId>
+                             <author>Anonymous</author>
+                             <steamAppId>notANumber</steamAppId>
+                             <descriptionsByVersion>
+                               <v1.6>Version specific text</v1.6>
+                             </descriptionsByVersion>
+                             <modDependencies>
+                               <li>
+                                 <packageId>brrainz.harmony</packageId>
+                                 <unknownDepField>x</unknownDepField>
+                               </li>
+                             </modDependencies>
+                             <unknownMetaField>y</unknownMetaField>
+                           </ModMetaData>
+                           """;
+
+        var diagnostics = analyzer.Diagnose(XmlParser.Parse(xml));
+        Assert.Contains(diagnostics, d => d.Code == "PAP012" && d.Message.Contains("packageId"));
+        Assert.Contains(diagnostics, d => d.Code == "PAP020" && d.Message.Contains("author"));
+        Assert.Contains(diagnostics, d => d.Code == "PAP015" && d.Message.Contains("steamAppId"));
+        Assert.Contains(diagnostics, d => d.Code == "PAP011" && d.Message.Contains("unknownDepField"));
+        Assert.Contains(diagnostics, d => d.Code == "PAP011" && d.Message.Contains("unknownMetaField"));
+        Assert.DoesNotContain(diagnostics, d => d.Message.Contains("v1.6"));
+
+        // Non-repeatable root filters already-used fields while suggesting remaining ones
+        const string editXml = "<ModMetaData>\n  <packageId>A.B</packageId>\n  <\n</ModMetaData>";
+        var fieldLabels = analyzer.Complete(XmlParser.Parse(editXml), new TextPosition(2, 3))
+            .Select(i => i.Label).ToHashSet();
+        Assert.DoesNotContain("packageId", fieldLabels);
+        Assert.Contains("supportedVersions", fieldLabels);
+        Assert.Contains("modDependencies", fieldLabels);
+
+        // About.xml elements should not suggest Def attributes like ParentName or Class
+        const string attrXml = "<ModMetaData><packageId >A.B</packageId></ModMetaData>";
+        var attrOffset = attrXml.IndexOf(" >", StringComparison.Ordinal) + 1;
+        var attrDoc = XmlParser.Parse(attrXml);
+        Assert.Empty(analyzer.Complete(attrDoc, attrDoc.Source.GetPosition(attrOffset)));
+    }
+
+    [Fact]
+    public void CompletesValidatesAndHoversPolymorphicPatchOperations() {
+        var analyzer = new DocumentAnalyzer(TestSchemas.CreateMultiRoot());
+
+        // <Operation> and <operations><li> auto-insert Class="$1" with TriggerSuggest
+        var opItem =
+            Assert.Single(analyzer.Complete(XmlParser.Parse("<Patch>\n  <\n</Patch>"), new TextPosition(1, 3)));
+        Assert.Equal("Operation", opItem.Label);
+        Assert.Equal("Operation Class=\"$1\">\n\t$0\n</Operation>", opItem.InsertText);
+        Assert.True(opItem.TriggerSuggest);
+
+        const string seqLiXml =
+            "<Patch><Operation Class=\"PatchOperationSequence\"><operations><</operations></Operation></Patch>";
+        var seqLiDoc = XmlParser.Parse(seqLiXml);
+        var liItem = Assert.Single(analyzer.Complete(seqLiDoc,
+            seqLiDoc.Source.GetPosition(seqLiXml.IndexOf("<</operations>", StringComparison.Ordinal) + 1)));
+        Assert.Equal("li", liItem.Label);
+        Assert.Equal("li Class=\"$1\">\n\t$0\n</li>", liItem.InsertText);
+        Assert.True(liItem.TriggerSuggest);
+
+        // Class="..." suggests concrete PatchOperation subclasses
+        const string classXml = "<Patch><Operation Class=\"\"></Operation></Patch>";
+        var classDoc = XmlParser.Parse(classXml);
+        var classItems = analyzer.Complete(classDoc,
+            classDoc.Source.GetPosition(classXml.IndexOf("Class=\"", StringComparison.Ordinal) + 7));
+        var classLabels = classItems.Select(i => i.Label).ToHashSet();
+        Assert.Contains("PatchOperationAdd", classLabels);
+        Assert.Contains("PatchOperationSequence", classLabels);
+
+        // Patch attributes include Class/MayRequire/IsNull but not Def inheritance attributes
+        const string attrXml = "<Patch><Operation ></Operation></Patch>";
+        var attrDoc = XmlParser.Parse(attrXml);
+        var attrLabels = analyzer.Complete(attrDoc,
+                attrDoc.Source.GetPosition(attrXml.IndexOf(" >", StringComparison.Ordinal) + 1))
+            .Select(i => i.Label).ToHashSet();
+        Assert.Contains("Class", attrLabels);
+        Assert.Contains("MayRequire", attrLabels);
+        Assert.DoesNotContain("ParentName", attrLabels);
+        Assert.DoesNotContain("Inherit", attrLabels);
+
+        // Nested sequence + conditional + opaque <value> + missing Class on bare <Operation>
+        const string patchXml = """
+                                <Patch>
+                                  <Operation Class="PatchOperationSequence">
+                                    <operations>
+                                      <li Class="PatchOperationAdd">
+                                        <xpath>/Defs/ThingDef[defName="Steel"]/comps</xpath>
+                                        <order>Prepend</order>
+                                        <value>
+                                          <li Class="AnyCustomTag"><arbitraryXml>123</arbitraryXml></li>
+                                        </value>
+                                      </li>
+                                      <li Class="PatchOperationConditional">
+                                        <xpath>/Defs/ThingDef</xpath>
+                                        <match Class="PatchOperationAdd">
+                                          <xpath>/Defs/ThingDef</xpath>
+                                          <order>BadOrder</order>
+                                        </match>
+                                      </li>
+                                    </operations>
+                                  </Operation>
+                                  <Operation>
+                                    <xpath>/Defs/ThingDef</xpath>
+                                  </Operation>
+                                </Patch>
+                                """;
+        var patchDoc = XmlParser.Parse(patchXml);
+        var diagnostics = analyzer.Diagnose(patchDoc);
+        Assert.Contains(diagnostics, d => d.Code == "PAP015" && d.Message.Contains("BadOrder"));
+        Assert.Contains(diagnostics,
+            d => d.Code == "PAP011" && d.Message.Contains("<xpath>") && d.Message.Contains("PatchOperation"));
+        Assert.DoesNotContain(diagnostics, d => d.Message.Contains("arbitraryXml"));
+
+        // Hover on <Operation Class="PatchOperationSequence"> shows concrete class signature
+        var opHover = analyzer.Hover(patchDoc,
+            patchDoc.Source.GetPosition(patchXml.IndexOf("Operation", StringComparison.Ordinal) + 2));
+        Assert.NotNull(opHover);
+        Assert.Contains("Verse.PatchOperationSequence : PatchOperation", opHover.Markdown);
+    }
+
     private static string ApplyEdits(string text, IReadOnlyList<TextEdit> edits) {
         var result = text;
         foreach (var edit in edits.OrderByDescending(e => e.Span.Start)) {

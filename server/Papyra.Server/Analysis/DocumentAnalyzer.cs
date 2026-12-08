@@ -79,34 +79,41 @@ public sealed class DocumentAnalyzer(
         new("False", CompletionKind.Keyword, "bool", null)
     ];
 
-    private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[]
-        TopLevelAttrs = [
-            ("ParentName", "RimWorld inheritance", "Inherit fields from a base Def defined with `Name=\"...\"`.",
-                "ParentName=\"$1\"$0", true),
-            ("Name", "RimWorld inheritance", "Register this Def as an inheritable base name.", "Name=\"$1\"$0", false),
-            ("Abstract", "RimWorld inheritance", "Mark as abstract template (not instantiated as a live Def).",
-                "Abstract=\"$1\"$0", true),
-            ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.",
-                "Class=\"$1\"$0", true),
-            ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting from `ParentName`.",
-                "Inherit=\"False\"$0", false),
-            ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.",
-                "MayRequire=\"$1\"$0", false),
-            ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.",
-                "MayRequireAnyOf=\"$1\"$0", false)
-        ];
+    private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)
+        AttrParentName = ("ParentName", "RimWorld inheritance",
+            "Inherit fields from a base Def defined with `Name=\"...\"`.", "ParentName=\"$1\"$0", true),
+        AttrName = ("Name", "RimWorld inheritance", "Register this Def as an inheritable base name.", "Name=\"$1\"$0",
+            false),
+        AttrAbstract = ("Abstract", "RimWorld inheritance",
+            "Mark as abstract template (not instantiated as a live Def).", "Abstract=\"$1\"$0", true),
+        AttrClass = ("Class", "RimWorld polymorphism",
+            "Override the concrete C# class instantiated for this element.", "Class=\"$1\"$0", true),
+        AttrTopLevelInherit = ("Inherit", "RimWorld inheritance",
+            "Set to `False` to stop inheriting from `ParentName`.", "Inherit=\"False\"$0", false),
+        AttrChildInherit = ("Inherit", "RimWorld inheritance",
+            "Set to `False` to stop inheriting this subtree from parent.", "Inherit=\"False\"$0", false),
+        AttrIsNull = ("IsNull", "RimWorld null marker", "Explicitly set this field to `null`.", "IsNull=\"True\"$0",
+            false),
+        AttrMayRequire = ("MayRequire", "RimWorld conditional",
+            "Load only when the specified packageId is active.", "MayRequire=\"$1\"$0", false),
+        AttrMayRequireAnyOf = ("MayRequireAnyOf", "RimWorld conditional",
+            "Load when any of the comma-separated packageIds are active.", "MayRequireAnyOf=\"$1\"$0", false);
 
-    private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[] ChildAttrs = [
-        ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.",
-            "Class=\"$1\"$0", true),
-        ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting this subtree from parent.",
-            "Inherit=\"False\"$0", false),
-        ("IsNull", "RimWorld null marker", "Explicitly set this field to `null`.", "IsNull=\"True\"$0", false),
-        ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.",
-            "MayRequire=\"$1\"$0", false),
-        ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.",
-            "MayRequireAnyOf=\"$1\"$0", false)
-    ];
+    private static readonly CompletionCandidate[] TopLevelAttrCandidates = BuildAttrCandidates(
+        AttrParentName, AttrName, AttrAbstract, AttrClass, AttrTopLevelInherit, AttrMayRequire, AttrMayRequireAnyOf);
+
+    private static readonly CompletionCandidate[] ChildAttrCandidates = BuildAttrCandidates(
+        AttrClass, AttrChildInherit, AttrIsNull, AttrMayRequire, AttrMayRequireAnyOf);
+
+    private static readonly CompletionCandidate[] PatchAttrCandidates = BuildAttrCandidates(
+        AttrClass, AttrIsNull, AttrMayRequire, AttrMayRequireAnyOf);
+
+    private static CompletionCandidate[] BuildAttrCandidates(
+        params (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[] attrs) =>
+        attrs.Select((c, i) => new CompletionCandidate(
+            c.Name, CompletionKind.Property, c.Detail, c.Doc,
+            InsertText: c.Snippet, IsSnippet: true, SortText: $"{i:D2}_{c.Name}",
+            TriggerSuggest: c.TriggerSuggest)).ToArray();
 
     private readonly Dictionary<string, HashSet<string>> _assignableDefTagsCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _compatibleDefTagsCache = new(StringComparer.Ordinal);
@@ -130,10 +137,11 @@ public sealed class DocumentAnalyzer(
         var root = document.Root;
         if (root is null || string.IsNullOrEmpty(root.Name)) return diagnostics;
 
-        if (root.Name != schema.RootElementName) {
+        if (!schema.TryGetRoot(root.Name, out var rootType)) {
             if (!schema.IgnoreUnrecognizedRoots) {
+                var expected = string.Join(", ", schema.GetAllRoots().Select(r => $"'<{r.ElementName}>'"));
                 diagnostics.Add(new AnalysisDiagnostic("PAP010", DiagnosticSeverity.Error, root.NameSpan,
-                    $"Unknown root element '<{root.Name}>'. Expected '<{schema.RootElementName}>'."));
+                    $"Unknown root element '<{root.Name}>'. Expected {expected}."));
             }
 
             return diagnostics;
@@ -141,27 +149,32 @@ public sealed class DocumentAnalyzer(
 
         if (root.HasChildren) {
             var state = new ValidationState(diagnostics, Options.RedundantDefaultSeverity);
-            foreach (var defEl in root.Children) {
-                if (!defEl.IsOpenTagComplete || string.IsNullOrEmpty(defEl.Name)) continue;
+            if (root.Name == schema.RootElementName) {
+                foreach (var defEl in root.Children) {
+                    if (!defEl.IsOpenTagComplete || string.IsNullOrEmpty(defEl.Name)) continue;
 
-                ParentChainResolution? parentChain = null;
-                if (GetAttr(defEl, "ParentName") is { } parentAttr && !string.IsNullOrWhiteSpace(parentAttr.Value)) {
-                    parentChain = InheritanceIndex.ResolveParentChain(defEl);
-                    if (parentChain.HasCycle) {
-                        diagnostics.Add(new AnalysisDiagnostic("PAP018", DiagnosticSeverity.Error,
-                            parentAttr.ValueSpan ?? parentAttr.FullSpan,
-                            $"Circular inheritance detected involving '{parentChain.CycleTarget}'."));
+                    ParentChainResolution? parentChain = null;
+                    if (GetAttr(defEl, "ParentName") is { } parentAttr &&
+                        !string.IsNullOrWhiteSpace(parentAttr.Value)) {
+                        parentChain = InheritanceIndex.ResolveParentChain(defEl);
+                        if (parentChain.HasCycle) {
+                            diagnostics.Add(new AnalysisDiagnostic("PAP018", DiagnosticSeverity.Error,
+                                parentAttr.ValueSpan ?? parentAttr.FullSpan,
+                                $"Circular inheritance detected involving '{parentChain.CycleTarget}'."));
+                        }
                     }
-                }
 
-                if (!schema.RootType.TryResolveField(defEl.Name, out var defField, out _)) {
-                    diagnostics.Add(new AnalysisDiagnostic("PAP011", DiagnosticSeverity.Error, defEl.NameSpan,
-                        $"Unknown element '<{defEl.Name}>' in '{schema.RootType.Name}'."));
-                    continue;
-                }
+                    if (!rootType.TryResolveField(defEl.Name, out var defField, out _)) {
+                        diagnostics.Add(new AnalysisDiagnostic("PAP011", DiagnosticSeverity.Error, defEl.NameSpan,
+                            $"Unknown element '<{defEl.Name}>' in '{rootType.Name}'."));
+                        continue;
+                    }
 
-                state.ResetForDef(parentChain, DefInheritanceIndex.HasInheritFalse(defEl));
-                ValidateElement(defEl, defField.Type, defField, ref state);
+                    state.ResetForDef(parentChain, DefInheritanceIndex.HasInheritFalse(defEl));
+                    ValidateElement(defEl, defField.Type, defField, ref state);
+                }
+            } else {
+                ValidateElement(root, rootType, field: null, ref state);
             }
         }
 
@@ -315,7 +328,7 @@ public sealed class DocumentAnalyzer(
 
         var (type, field, isAlias) = resolved;
         var lines = new List<string>(5);
-        if (field is not null && !IsTopLevelDef(element)) {
+        if (field is not null && !IsRootRepeatableChild(element)) {
             var header = field.DeclaringType is not null
                 ? $"{type.Name} {field.DeclaringType}.{field.Name}"
                 : $"{type.Name} {field.Name}";
@@ -345,13 +358,14 @@ public sealed class DocumentAnalyzer(
         if (document.Root is null ||
             (!document.Root.IsOpenTagComplete && document.Root.OpenTagSpan.ContainsInclusive(offset))) {
             var prefix = document.Root is not null || (offset > 0 && content[offset - 1] == '<') ? "" : "<";
-            return [
-                new(schema.RootElementName, CompletionKind.Class, schema.RootType.Name, schema.RootType.Description,
-                    InsertText: BuildTagSnippet(prefix, schema.RootElementName, SchemaTypeKind.Object), IsSnippet: true)
-            ];
+            return schema.GetAllRoots()
+                .Select(r => new CompletionCandidate(
+                    r.ElementName, CompletionKind.Class, r.Type.Name, r.Type.Description,
+                    InsertText: BuildTagSnippet(prefix, r.ElementName, r.Type), IsSnippet: true))
+                .ToArray();
         }
 
-        if (schema.IgnoreUnrecognizedRoots && document.Root.Name != schema.RootElementName) return [];
+        if (!schema.TryGetRoot(document.Root.Name, out _)) return [];
         var element = document.FindElementAt(offset);
         if (element is null) return [];
 
@@ -364,7 +378,7 @@ public sealed class DocumentAnalyzer(
                 }
             }
 
-            return GetAttributeNameCompletions(element, offset);
+            return GetAttributeNameCompletions(element, offset, document.Root.Name);
         }
 
         if (!element.IsOpenTagComplete && element.OpenTagSpan.ContainsInclusive(offset)) {
@@ -444,22 +458,25 @@ public sealed class DocumentAnalyzer(
         return [];
     }
 
-    private IReadOnlyList<CompletionCandidate> GetAttributeNameCompletions(XmlElement element, int offset) {
+    private IReadOnlyList<CompletionCandidate> GetAttributeNameCompletions(XmlElement element, int offset,
+        string rootName) {
         if (element.Parent is null) return [];
-        var existing = element.HasAttributes
-            ? element.Attributes.Where(a => !a.NameSpan.ContainsInclusive(offset)).Select(a => a.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : null;
-        var candidates = IsTopLevelDef(element) ? TopLevelAttrs : ChildAttrs;
+        var candidates = rootName == schema.RootElementName
+            ? (IsTopLevelDef(element) ? TopLevelAttrCandidates : ChildAttrCandidates)
+            : rootName == "Patch"
+                ? PatchAttrCandidates
+                : null;
+        if (candidates is null) return [];
 
-        return candidates
-            .Select((c, i) => (c, i))
-            .Where(x => existing is null || !existing.Contains(x.c.Name))
-            .Select(x => new CompletionCandidate(
-                x.c.Name, CompletionKind.Property, x.c.Detail, x.c.Doc,
-                InsertText: x.c.Snippet, IsSnippet: true, SortText: $"{x.i:D2}_{x.c.Name}",
-                TriggerSuggest: x.c.TriggerSuggest))
-            .ToArray();
+        if (!element.HasAttributes) return candidates;
+        var existing = element.Attributes
+            .Where(a => !a.NameSpan.ContainsInclusive(offset))
+            .Select(a => a.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return existing.Count == 0
+            ? candidates
+            : candidates.Where(c => !existing.Contains(c.Label)).ToArray();
     }
 
     private IReadOnlyList<CompletionCandidate> GetDefRefValueCompletions(SchemaType defRefType) {
@@ -542,8 +559,8 @@ public sealed class DocumentAnalyzer(
             return [
                 new(parentType.ItemElementName, CompletionKind.Field, itemType.Name,
                     $"List item of type `{itemType.Name}`.",
-                    InsertText: BuildTagSnippet(prefix, parentType.ItemElementName, itemType.Kind), IsSnippet: true,
-                    TriggerSuggest: TriggersValueSuggest(itemType.Kind))
+                    InsertText: BuildTagSnippet(prefix, parentType.ItemElementName, itemType), IsSnippet: true,
+                    TriggerSuggest: TriggersTagOrValueSuggest(itemType))
             ];
         }
 
@@ -582,9 +599,9 @@ public sealed class DocumentAnalyzer(
 
             results.Add(new CompletionCandidate(
                 field.Name, kind, detail, field.Description ?? field.Type.Description,
-                InsertText: BuildTagSnippet(prefix, field.Name, field.Type.Kind), IsSnippet: true,
+                InsertText: BuildTagSnippet(prefix, field.Name, field.Type), IsSnippet: true,
                 SortText: (field.IsFromMod ? "0_" : "1_") + field.Name,
-                TriggerSuggest: !isRootDefs && TriggersValueSuggest(field.Type.Kind)));
+                TriggerSuggest: !isRootDefs && TriggersTagOrValueSuggest(field.Type)));
         }
 
         return results;
@@ -616,9 +633,8 @@ public sealed class DocumentAnalyzer(
     private (SchemaType Type, SchemaField? Field, bool IsAlias)? ResolveElementSchema(XmlElement target,
         bool applyTargetClassOverride = true) {
         var chain = GetAncestorChain(target);
-        if (chain.Count == 0 || chain[^1].Name != schema.RootElementName) return null;
+        if (chain.Count == 0 || !schema.TryGetRoot(chain[^1].Name, out var currentType)) return null;
 
-        var currentType = schema.RootType;
         SchemaField? currentField = null;
         var currentIsAlias = false;
 
@@ -841,6 +857,11 @@ public sealed class DocumentAnalyzer(
     private bool IsTopLevelDef(XmlElement element) =>
         element.Parent is { Parent: null } p && p.Name == schema.RootElementName;
 
+    private bool IsRootRepeatableChild(XmlElement element) =>
+        element.Parent is { Parent: null } p &&
+        schema.TryGetRoot(p.Name, out var rootType) &&
+        rootType.AllowRepeatableChildren;
+
     private bool IsDefNameElement(XmlElement element) =>
         element.Name == "defName" && element.Parent is not null && IsTopLevelDef(element.Parent);
 
@@ -896,13 +917,16 @@ public sealed class DocumentAnalyzer(
         $"{(baseTypeName is not null ? $": {baseTypeName}" : "")}{(assemblyName is not null ? $" ({assemblyName})" : "")}"
             .Trim();
 
-    private static string BuildTagSnippet(string prefix, string tagName, SchemaTypeKind kind) =>
-        kind is SchemaTypeKind.Object or SchemaTypeKind.List
-            ? $"{prefix}{tagName}>\n\t$0\n</{tagName}>"
-            : $"{prefix}{tagName}>$0</{tagName}>";
+    private static string BuildTagSnippet(string prefix, string tagName, SchemaType type) =>
+        type.RequiresClassAttribute
+            ? $"{prefix}{tagName} Class=\"$1\">\n\t$0\n</{tagName}>"
+            : type.Kind is SchemaTypeKind.Object or SchemaTypeKind.List
+                ? $"{prefix}{tagName}>\n\t$0\n</{tagName}>"
+                : $"{prefix}{tagName}>$0</{tagName}>";
 
-    private static bool TriggersValueSuggest(SchemaTypeKind kind) =>
-        kind is SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.DefRef;
+    private static bool TriggersTagOrValueSuggest(SchemaType type) =>
+        type.RequiresClassAttribute ||
+        type.Kind is SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.DefRef;
 
     private static XmlAttribute? GetAttr(XmlElement element, string name) => DefInheritanceIndex.GetAttr(element, name);
 

@@ -34,6 +34,7 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
     public SchemaType? ItemType { get; private init; }
     public string ItemElementName { get; private init; } = "li";
     public bool AllowRepeatableChildren { get; init; }
+    public bool RequiresClassAttribute { get; init; }
     public IReadOnlyList<string> EnumValues { get; init; } = [];
     public bool IsFlagsEnum { get; init; }
 
@@ -138,10 +139,30 @@ public sealed class SchemaRegistry(
     Func<string, SchemaType?>? typeResolver = null,
     Func<string, IReadOnlyList<SubclassCandidate>>? subclassResolver = null) {
     private readonly Dictionary<string, SchemaType> _typesByName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SchemaType> _additionalRoots = new(StringComparer.Ordinal);
 
     public required string RootElementName { get; init; }
     public required SchemaType RootType { get; init; }
     public bool IgnoreUnrecognizedRoots { get; init; }
+
+    public SchemaRegistry WithRoot(string elementName, SchemaType rootType) {
+        _additionalRoots[elementName] = rootType;
+        return this;
+    }
+
+    public bool TryGetRoot(string elementName, out SchemaType rootType) {
+        if (elementName == RootElementName) {
+            rootType = RootType;
+            return true;
+        }
+
+        return _additionalRoots.TryGetValue(elementName, out rootType!);
+    }
+
+    public IEnumerable<(string ElementName, SchemaType Type)> GetAllRoots() {
+        yield return (RootElementName, RootType);
+        foreach (var (name, type) in _additionalRoots) yield return (name, type);
+    }
 
     public SchemaType? ResolveType(string name) {
         if (_typesByName.TryGetValue(name, out var cached)) return cached;

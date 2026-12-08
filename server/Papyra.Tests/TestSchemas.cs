@@ -48,4 +48,102 @@ internal static class TestSchemas {
             RootType = defsRoot
         };
     }
+
+    public static SchemaRegistry CreateMultiRoot() {
+        var modDependency = new SchemaType {
+                Name = "ModDependency",
+                FullName = "Verse.ModDependency",
+                Kind = SchemaTypeKind.Object
+            }
+            .WithField("packageId", SchemaType.String);
+
+        var modMetaData = new SchemaType {
+                Name = "ModMetaData",
+                FullName = "Verse.ModMetaData",
+                Kind = SchemaTypeKind.Object,
+                Description = "RimWorld mod metadata (`About.xml`)."
+            }
+            .WithField("packageId", SchemaType.String)
+            .WithField("author", SchemaType.String, defaultValue: "Anonymous")
+            .WithField("steamAppId", SchemaType.Int, defaultValue: "0")
+            .WithField("supportedVersions", SchemaType.ListOf(SchemaType.String))
+            .WithField("modDependencies", SchemaType.ListOf(modDependency))
+            .WithField("descriptionsByVersion", SchemaType.Opaque("VersionedData<String>"));
+
+        var orderEnum = new SchemaType {
+            Name = "Order",
+            FullName = "Verse.PatchOperationAdd+Order",
+            Kind = SchemaTypeKind.Enum,
+            EnumValues = ["Append", "Prepend"]
+        };
+
+        var patchOp = new SchemaType {
+            Name = "PatchOperation",
+            FullName = "Verse.PatchOperation",
+            Kind = SchemaTypeKind.Object,
+            RequiresClassAttribute = true
+        };
+
+        var patchOpAdd = new SchemaType {
+                Name = "PatchOperationAdd",
+                FullName = "Verse.PatchOperationAdd",
+                BaseTypeName = "PatchOperationPathed",
+                AssemblyName = "Assembly-CSharp",
+                Kind = SchemaTypeKind.Object
+            }
+            .WithField("xpath", SchemaType.String)
+            .WithField("value", SchemaType.Opaque("XmlContainer"))
+            .WithField("order", orderEnum, defaultValue: "Append");
+
+        var patchOpSequence = new SchemaType {
+                Name = "PatchOperationSequence",
+                FullName = "Verse.PatchOperationSequence",
+                BaseTypeName = "PatchOperation",
+                AssemblyName = "Assembly-CSharp",
+                Kind = SchemaTypeKind.Object
+            }
+            .WithField("operations", SchemaType.ListOf(patchOp));
+
+        var patchOpConditional = new SchemaType {
+                Name = "PatchOperationConditional",
+                FullName = "Verse.PatchOperationConditional",
+                BaseTypeName = "PatchOperationPathed",
+                AssemblyName = "Assembly-CSharp",
+                Kind = SchemaTypeKind.Object
+            }
+            .WithField("xpath", SchemaType.String)
+            .WithField("match", patchOp);
+
+        var patchTypes = new Dictionary<string, SchemaType>(StringComparer.OrdinalIgnoreCase) {
+            ["PatchOperationAdd"] = patchOpAdd,
+            ["PatchOperationSequence"] = patchOpSequence,
+            ["PatchOperationConditional"] = patchOpConditional
+        };
+
+        SubclassCandidate[] patchSubclasses = [
+            new("PatchOperationAdd", "PatchOperationPathed", "Assembly-CSharp", false),
+            new("PatchOperationConditional", "PatchOperationPathed", "Assembly-CSharp", false),
+            new("PatchOperationSequence", "PatchOperation", "Assembly-CSharp", false)
+        ];
+
+        var patchRoot = new SchemaType {
+                Name = "Patch",
+                Kind = SchemaTypeKind.Object,
+                Description = "RimWorld XML patch root element.",
+                AllowRepeatableChildren = true
+            }
+            .WithField("Operation", patchOp);
+
+        var defsRoot = CreateMinimalDefs().RootType;
+
+        return new SchemaRegistry(
+                typeResolver: name => patchTypes.GetValueOrDefault(name),
+                subclassResolver: baseName => baseName == "Verse.PatchOperation" ? patchSubclasses : []) {
+                RootElementName = "Defs",
+                RootType = defsRoot,
+                IgnoreUnrecognizedRoots = true
+            }
+            .WithRoot("ModMetaData", modMetaData)
+            .WithRoot("Patch", patchRoot);
+    }
 }
