@@ -7,8 +7,19 @@ using System.Reflection.Metadata.Ecma335;
 namespace Papyra.Server.RimWorld;
 
 internal static class CtorDefaultExtractor {
-    private enum ConstKind : byte { String, Int, Float, Double }
-    private readonly record struct DecodedValue(ConstKind Kind, string? Str = null, long Int = 0, float Flt = 0, double Dbl = 0);
+    private enum ConstKind : byte {
+        String,
+        Int,
+        Float,
+        Double
+    }
+
+    private readonly record struct DecodedValue(
+        ConstKind Kind,
+        string? Str = null,
+        long Int = 0,
+        float Flt = 0,
+        double Dbl = 0);
 
     public static void ExtractOwnDefaults(
         LoadedModule module,
@@ -19,7 +30,8 @@ internal static class CtorDefaultExtractor {
         var reader = module.Reader;
         foreach (var mh in typeDef.GetMethods()) {
             var m = reader.GetMethodDefinition(mh);
-            if ((m.Attributes & (MethodAttributes.Static | MethodAttributes.RTSpecialName)) != MethodAttributes.RTSpecialName) continue;
+            if ((m.Attributes & (MethodAttributes.Static | MethodAttributes.RTSpecialName)) !=
+                MethodAttributes.RTSpecialName) continue;
             if (m.RelativeVirtualAddress == 0 || !reader.StringComparer.Equals(m.Name, ".ctor")) continue;
 
             var sig = reader.GetBlobReader(m.Signature);
@@ -30,6 +42,7 @@ internal static class CtorDefaultExtractor {
             if (il is { Length: > 0 }) {
                 ScanCtorIl(il, module, resolveTypeRef, formatEnumValue, defaults);
             }
+
             return;
         }
     }
@@ -58,9 +71,11 @@ internal static class CtorDefaultExtractor {
             if (op == 0x02 && pos + 1 < span.Length) {
                 var valPos = pos + 1;
                 if (TryReadConstant(span, ref valPos, module.Reader, out var decoded)) {
-                    if (valPos < span.Length && span[valPos] is (>= 0x67 and <= 0x6E) or 0x76 or (>= 0xD1 and <= 0xD6)) {
+                    if (valPos < span.Length &&
+                        span[valPos] is (>= 0x67 and <= 0x6E) or 0x76 or (>= 0xD1 and <= 0xD6)) {
                         valPos++;
                     }
+
                     if (valPos + 5 <= span.Length && span[valPos] == 0x7D) {
                         var token = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(valPos + 1, 4));
                         if (TryResolveFieldInfo(module, token, out var fieldName, out var fieldType) &&
@@ -77,7 +92,8 @@ internal static class CtorDefaultExtractor {
         }
     }
 
-    private static bool TryReadConstant(ReadOnlySpan<byte> span, ref int pos, MetadataReader reader, out DecodedValue value) {
+    private static bool TryReadConstant(ReadOnlySpan<byte> span, ref int pos, MetadataReader reader,
+        out DecodedValue value) {
         value = default;
         if (pos >= span.Length) return false;
 
@@ -92,24 +108,29 @@ internal static class CtorDefaultExtractor {
                 pos += 2;
                 return true;
             case 0x20 when pos + 5 <= span.Length:
-                value = new DecodedValue(ConstKind.Int, Int: BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos + 1, 4)));
+                value = new DecodedValue(ConstKind.Int,
+                    Int: BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos + 1, 4)));
                 pos += 5;
                 return true;
             case 0x21 when pos + 9 <= span.Length:
-                value = new DecodedValue(ConstKind.Int, Int: BinaryPrimitives.ReadInt64LittleEndian(span.Slice(pos + 1, 8)));
+                value = new DecodedValue(ConstKind.Int,
+                    Int: BinaryPrimitives.ReadInt64LittleEndian(span.Slice(pos + 1, 8)));
                 pos += 9;
                 return true;
             case 0x22 when pos + 5 <= span.Length:
-                value = new DecodedValue(ConstKind.Float, Flt: BinaryPrimitives.ReadSingleLittleEndian(span.Slice(pos + 1, 4)));
+                value = new DecodedValue(ConstKind.Float,
+                    Flt: BinaryPrimitives.ReadSingleLittleEndian(span.Slice(pos + 1, 4)));
                 pos += 5;
                 return true;
             case 0x23 when pos + 9 <= span.Length:
-                value = new DecodedValue(ConstKind.Double, Dbl: BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(pos + 1, 8)));
+                value = new DecodedValue(ConstKind.Double,
+                    Dbl: BinaryPrimitives.ReadDoubleLittleEndian(span.Slice(pos + 1, 8)));
                 pos += 9;
                 return true;
             case 0x72 when pos + 5 <= span.Length: // ldstr
                 var tok = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(pos + 1, 4));
-                value = new DecodedValue(ConstKind.String, Str: reader.GetUserString(MetadataTokens.UserStringHandle(tok & 0x00FFFFFF)));
+                value = new DecodedValue(ConstKind.String,
+                    Str: reader.GetUserString(MetadataTokens.UserStringHandle(tok & 0x00FFFFFF)));
                 pos += 5;
                 return true;
             default:
@@ -117,7 +138,8 @@ internal static class CtorDefaultExtractor {
         }
     }
 
-    private static bool TryResolveFieldInfo(LoadedModule module, int token, out string fieldName, out MetaTypeRef fieldType) {
+    private static bool TryResolveFieldInfo(LoadedModule module, int token, out string fieldName,
+        out MetaTypeRef fieldType) {
         fieldName = "";
         fieldType = default!;
         try {
@@ -128,6 +150,7 @@ internal static class CtorDefaultExtractor {
                 fieldType = fd.DecodeSignature(module.SignatureProvider, null);
                 return true;
             }
+
             if (handle.Kind == HandleKind.MemberReference) {
                 var mr = module.Reader.GetMemberReference((MemberReferenceHandle)handle);
                 if (mr.GetKind() != MemberReferenceKind.Field) return false;
@@ -135,7 +158,10 @@ internal static class CtorDefaultExtractor {
                 fieldType = mr.DecodeFieldSignature(module.SignatureProvider, null);
                 return true;
             }
-        } catch { /* ignore malformed tokens */ }
+        } catch {
+            /* ignore malformed tokens */
+        }
+
         return false;
     }
 
@@ -155,6 +181,7 @@ internal static class CtorDefaultExtractor {
                     formatted = decoded.Str!;
                     return true;
                 }
+
                 return false;
             case ConstKind.Int:
                 return TryFormatIntLike(decoded.Int, fieldType, resolveTypeRef, formatEnumValue, out formatted);
@@ -186,9 +213,9 @@ internal static class CtorDefaultExtractor {
                     formatted = intVal != 0 ? "true" : "false";
                     return true;
                 case PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or
-                     PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 or
-                     PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or
-                     PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64:
+                    PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 or
+                    PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or
+                    PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64:
                     formatted = intVal.ToString(CultureInfo.InvariantCulture);
                     return true;
                 case PrimitiveTypeCode.Single or PrimitiveTypeCode.Double:
@@ -204,6 +231,7 @@ internal static class CtorDefaultExtractor {
                 formatted = ((double)intVal).ToString(CultureInfo.InvariantCulture);
                 return true;
             }
+
             if (resolveTypeRef(fieldType) is { IsEnum: true } resolved &&
                 formatEnumValue(resolved, intVal) is { } enumName) {
                 formatted = enumName;
@@ -230,8 +258,8 @@ internal static class CtorDefaultExtractor {
         pos += op switch {
             (>= 0x0E and <= 0x13) or 0x1F or (>= 0x2B and <= 0x37) or 0xDE => 1,
             0x20 or 0x22 or (>= 0x27 and <= 0x29) or (>= 0x38 and <= 0x44) or (>= 0x6F and <= 0x75) or
-            0x79 or (>= 0x7B and <= 0x81) or 0x8C or 0x8D or 0x8F or (>= 0xA3 and <= 0xA5) or
-            0xC2 or 0xC6 or 0xD0 or 0xDD => 4,
+                0x79 or (>= 0x7B and <= 0x81) or 0x8C or 0x8D or 0x8F or (>= 0xA3 and <= 0xA5) or
+                0xC2 or 0xC6 or 0xD0 or 0xDD => 4,
             0x21 or 0x23 => 8,
             _ => 0
         };

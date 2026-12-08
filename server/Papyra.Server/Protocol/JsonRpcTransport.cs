@@ -21,7 +21,8 @@ public sealed class JsonRpcTransport(Stream input, Stream output) {
 
             const string prefix = "Content-Length:";
             if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(line[prefix.Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)) {
+                int.TryParse(line[prefix.Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture,
+                    out var parsed)) {
                 contentLength = parsed;
             }
         }
@@ -65,10 +66,12 @@ public sealed class JsonRpcTransport(Stream input, Stream output) {
             if (await _input.ReadAsync(one, ct) == 0) {
                 return bytes.Count == 0 ? null : Encoding.ASCII.GetString(bytes.ToArray());
             }
+
             if (one[0] == '\n') {
                 if (bytes.Count > 0 && bytes[^1] == '\r') bytes.RemoveAt(bytes.Count - 1);
                 return Encoding.ASCII.GetString(bytes.ToArray());
             }
+
             bytes.Add(one[0]);
         }
     }

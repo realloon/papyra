@@ -12,15 +12,19 @@ internal static class VanillaXmlCache {
 
     public static string GetDefaultCacheDirectory() {
         if (OperatingSystem.IsMacOS()) {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Caches", "Papyra");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Caches",
+                "Papyra");
         }
+
         if (OperatingSystem.IsLinux()) {
             var xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
             return !string.IsNullOrWhiteSpace(xdg)
                 ? Path.Combine(xdg, "papyra")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "papyra");
         }
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Papyra", "Cache");
+
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Papyra",
+            "Cache");
     }
 
     public static string BuildCacheKey(string fullRimWorldRoot, IReadOnlyList<string> expansionNames) {
@@ -31,7 +35,8 @@ internal static class VanillaXmlCache {
     }
 
     public static string GetCacheFilePath(string cacheDirectory, string fullRimWorldRoot) {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullRimWorldRoot)))[..12].ToLowerInvariant();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullRimWorldRoot)))[..12]
+            .ToLowerInvariant();
         return Path.Combine(cacheDirectory, $"vanilla-defs-{hash}.bin");
     }
 
@@ -56,7 +61,8 @@ internal static class VanillaXmlCache {
             using var ms = new MemoryStream(data, 0, payloadLen, writable: false);
             using var reader = new BinaryReader(ms, Encoding.UTF8);
 
-            if (reader.ReadString() != Magic || reader.ReadInt32() != FormatVersion || reader.ReadString() != expectedKey) {
+            if (reader.ReadString() != Magic || reader.ReadInt32() != FormatVersion ||
+                reader.ReadString() != expectedKey) {
                 return false;
             }
 
@@ -135,20 +141,26 @@ internal static class VanillaXmlCache {
 
             var fileIndex = new Dictionary<string, int>(StringComparer.Ordinal);
             var files = new List<(string Path, string Uri)>(512);
+
             void InternFile(string path, string uri) {
                 if (fileIndex.TryAdd(path, files.Count)) files.Add((path, uri));
             }
 
             var strIndex = new Dictionary<string, int>(2048, StringComparer.Ordinal);
             var strings = new List<string>(2048);
+
             void InternStr(string s) {
                 if (strIndex.TryAdd(s, strings.Count)) strings.Add(s);
             }
 
             void InternTree(XmlElement el) {
                 InternStr(el.Name);
-                if (el.HasAttributes) foreach (var a in el.Attributes) InternStr(a.Name);
-                if (el.HasChildren) foreach (var c in el.Children) InternTree(c);
+                if (el.HasAttributes)
+                    foreach (var a in el.Attributes)
+                        InternStr(a.Name);
+                if (el.HasChildren)
+                    foreach (var c in el.Children)
+                        InternTree(c);
             }
 
             foreach (var e in namedEntries) {
@@ -157,6 +169,7 @@ internal static class VanillaXmlCache {
                 InternStr(e.SourceLabel);
                 InternTree(e.Element);
             }
+
             foreach (var d in defEntries) {
                 InternFile(d.FilePath, d.Uri);
                 InternStr(d.DefTagName);
@@ -173,7 +186,10 @@ internal static class VanillaXmlCache {
             writer.Write(cacheKey);
 
             writer.Write7BitEncodedInt(files.Count);
-            foreach (var (fp, uri) in files) { writer.Write(fp); writer.Write(uri); }
+            foreach (var (fp, uri) in files) {
+                writer.Write(fp);
+                writer.Write(uri);
+            }
 
             writer.Write7BitEncodedInt(strings.Count);
             foreach (var s in strings) writer.Write(s);
@@ -217,7 +233,11 @@ internal static class VanillaXmlCache {
                 File.Move(tempPath, cacheFilePath, overwrite: true);
             } finally {
                 if (File.Exists(tempPath)) {
-                    try { File.Delete(tempPath); } catch { /* best-effort */ }
+                    try {
+                        File.Delete(tempPath);
+                    } catch {
+                        /* best-effort */
+                    }
                 }
             }
         } catch {
@@ -251,7 +271,8 @@ internal static class VanillaXmlCache {
 
     private static void WriteElementTree(BinaryWriter w, XmlElement el, Dictionary<string, int> strIndex) {
         w.Write7BitEncodedInt(strIndex[el.Name]);
-        var flags = (byte)((el.IsSelfClosing ? 1 : 0) | (el.InnerText is not null ? 2 : 0) | (el.HasOmittedChildren ? 4 : 0));
+        var flags = (byte)((el.IsSelfClosing ? 1 : 0) | (el.InnerText is not null ? 2 : 0) |
+                           (el.HasOmittedChildren ? 4 : 0));
         w.Write(flags);
         if (el.InnerText is not null) w.Write(el.InnerText);
 
@@ -288,7 +309,8 @@ internal static class VanillaXmlCache {
 
         var attrCount = r.Read7BitEncodedInt();
         for (var i = 0; i < attrCount; i++) {
-            el.Attributes.Add(new XmlAttribute(strings[r.Read7BitEncodedInt()], default, r.ReadString(), default, default));
+            el.Attributes.Add(new XmlAttribute(strings[r.Read7BitEncodedInt()], default, r.ReadString(), default,
+                default));
         }
 
         var childCount = r.Read7BitEncodedInt();

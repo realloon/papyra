@@ -43,17 +43,18 @@ public sealed class LspServer(
         return _shutdownRequested ? 0 : 1;
     }
 
-    private async Task DispatchAsync(string method, bool hasId, JsonElement id, JsonElement @params, CancellationToken ct) {
+    private async Task DispatchAsync(string method, bool hasId, JsonElement id, JsonElement @params,
+        CancellationToken ct) {
         switch (method) {
             case "initialize":
                 InitializeWorkspace(@params);
                 await WriteResultAsync(id, new LspInitializeResult(
-                    new LspServerCapabilities(
-                        new LspTextDocumentSyncOptions(OpenClose: true, Change: 1),
-                        HoverProvider: true, DefinitionProvider: true, ReferencesProvider: true,
-                        new LspCompletionOptions(["<", "\"", " "]),
-                        new LspCodeActionOptions(["quickfix"])),
-                    new LspServerInfo("Papyra", "0.4.1")),
+                        new LspServerCapabilities(
+                            new LspTextDocumentSyncOptions(OpenClose: true, Change: 1),
+                            HoverProvider: true, DefinitionProvider: true, ReferencesProvider: true,
+                            new LspCompletionOptions(["<", "\"", " "]),
+                            new LspCodeActionOptions(["quickfix"])),
+                        new LspServerInfo("Papyra", "0.4.1")),
                     LspJsonContext.Default.JsonRpcResponseLspInitializeResult, ct);
                 break;
 
@@ -76,7 +77,8 @@ public sealed class LspServer(
 
             case "textDocument/didOpen": {
                 var td = @params.GetProperty("textDocument");
-                await UpdateAndPublishAsync(td.GetProperty("uri").GetString()!, td.GetProperty("text").GetString() ?? "", ct);
+                await UpdateAndPublishAsync(td.GetProperty("uri").GetString()!,
+                    td.GetProperty("text").GetString() ?? "", ct);
                 break;
             }
 
@@ -86,6 +88,7 @@ public sealed class LspServer(
                     var text = changes[changes.GetArrayLength() - 1].GetProperty("text").GetString() ?? "";
                     await UpdateAndPublishAsync(GetDocUri(@params), text, ct);
                 }
+
                 break;
             }
 
@@ -98,8 +101,9 @@ public sealed class LspServer(
             }
 
             case "textDocument/definition": {
-                LspLocation? result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
-                    _analyzer.GoToDefinition(doc, ReadPosition(@params.GetProperty("position")).ToCore()) is { } def
+                var result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
+                             _analyzer.GoToDefinition(doc,
+                                 ReadPosition(@params.GetProperty("position")).ToCore()) is { } def
                     ? new LspLocation(def.Uri, LspRange.FromCore(def.TargetRange))
                     : null;
                 await WriteResultAsync(id, result, LspJsonContext.Default.JsonRpcResponseLspLocation, ct);
@@ -118,9 +122,11 @@ public sealed class LspServer(
             }
 
             case "textDocument/hover": {
-                LspHover? result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
-                    _analyzer.Hover(doc, ReadPosition(@params.GetProperty("position")).ToCore()) is { } hover
-                    ? new LspHover(new LspMarkupContent("markdown", hover.Markdown), LspRange.FromCore(doc.Source.GetRange(hover.Span)))
+                var result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
+                             _analyzer.Hover(doc, ReadPosition(@params.GetProperty("position")).ToCore()) is
+                                 { } hover
+                    ? new LspHover(new LspMarkupContent("markdown", hover.Markdown),
+                        LspRange.FromCore(doc.Source.GetRange(hover.Span)))
                     : null;
                 await WriteResultAsync(id, result, LspJsonContext.Default.JsonRpcResponseLspHover, ct);
                 break;
@@ -133,7 +139,9 @@ public sealed class LspServer(
                             c.Label, (int)c.Kind, c.Detail,
                             c.Documentation is not null ? new LspMarkupContent("markdown", c.Documentation) : null,
                             c.InsertText, c.IsSnippet ? 2 : 1, c.SortText,
-                            c.TriggerSuggest ? new LspCommand("Trigger Suggest", "editor.action.triggerSuggest") : null))
+                            c.TriggerSuggest
+                                ? new LspCommand("Trigger Suggest", "editor.action.triggerSuggest")
+                                : null))
                         .ToList()
                     : [];
                 await WriteResultAsync(id, items, LspJsonContext.Default.JsonRpcResponseListLspCompletionItem, ct);
@@ -143,12 +151,15 @@ public sealed class LspServer(
             case "textDocument/codeAction": {
                 var uri = GetDocUri(@params);
                 var actions = _documents.TryGetValue(uri, out var doc)
-                    ? _analyzer.GetCodeActions(doc, doc.Source.GetSpan(ReadRange(@params.GetProperty("range")).ToCore()))
+                    ? _analyzer.GetCodeActions(doc,
+                            doc.Source.GetSpan(ReadRange(@params.GetProperty("range")).ToCore()))
                         .Select(a => new LspCodeAction(
                             a.Title, a.Kind, a.IsPreferred,
                             a.Diagnostics.Select(d => ToLspDiagnostic(doc, d)).ToArray(),
                             new LspWorkspaceEdit(new Dictionary<string, LspTextEdit[]> {
-                                [uri] = a.Edits.Select(e => new LspTextEdit(LspRange.FromCore(doc.Source.GetRange(e.Span)), e.NewText)).ToArray()
+                                [uri] = a.Edits.Select(e =>
+                                        new LspTextEdit(LspRange.FromCore(doc.Source.GetRange(e.Span)), e.NewText))
+                                    .ToArray()
                             })))
                         .ToList()
                     : [];
@@ -179,7 +190,8 @@ public sealed class LspServer(
         string? rimworldPath = null;
         AnalyzerOptions? initOpts = null;
         if (@params.TryGetProperty("initializationOptions", out var opts) && opts.ValueKind == JsonValueKind.Object) {
-            if (opts.TryGetProperty("rimworldPath", out var rw) && rw.ValueKind == JsonValueKind.String) rimworldPath = rw.GetString();
+            if (opts.TryGetProperty("rimworldPath", out var rw) && rw.ValueKind == JsonValueKind.String)
+                rimworldPath = rw.GetString();
             if (opts.TryGetProperty("redundantDefaultSeverity", out var sev) && sev.ValueKind == JsonValueKind.String) {
                 initOpts = new AnalyzerOptions { RedundantDefaultSeverity = ParseSeverity(sev.GetString()) };
             }
@@ -232,7 +244,9 @@ public sealed class LspServer(
                     try {
                         var doc = XmlParser.Parse(await File.ReadAllTextAsync(localPath, ct));
                         if (index.UpdateDocument(uri, doc)) shouldRepublish = true;
-                    } catch { /* ignore transient read errors */ }
+                    } catch {
+                        /* ignore transient read errors */
+                    }
                 }
             }
         }
@@ -267,14 +281,18 @@ public sealed class LspServer(
         if (!IsInsideWorkspace(uri)) return;
         var localPath = UriToLocalPath(uri);
         if (localPath is not null && File.Exists(localPath)) {
-            try { _analyzer.InheritanceIndex.UpdateDocument(uri, XmlParser.Parse(File.ReadAllText(localPath))); }
-            catch { /* ignore disk read errors */ }
+            try {
+                _analyzer.InheritanceIndex.UpdateDocument(uri, XmlParser.Parse(File.ReadAllText(localPath)));
+            } catch {
+                /* ignore disk read errors */
+            }
         }
     }
 
     private bool IsInsideWorkspace(string uri) =>
         _normalizedWorkspaceRoot is null ||
-        (UriToLocalPath(uri) is { } path && Path.GetFullPath(path).StartsWith(_normalizedWorkspaceRoot, StringComparison.OrdinalIgnoreCase));
+        (UriToLocalPath(uri) is { } path && Path.GetFullPath(path)
+            .StartsWith(_normalizedWorkspaceRoot, StringComparison.OrdinalIgnoreCase));
 
     private static DiagnosticSeverity? ParseSeverity(string? value) => value?.Trim().ToLowerInvariant() switch {
         "warning" => DiagnosticSeverity.Warning,
@@ -295,12 +313,14 @@ public sealed class LspServer(
         (int)d.Severity, d.Code, "papyra", d.Message,
         d.Tags.Count > 0 ? d.Tags.Select(t => (int)t).ToArray() : null);
 
-    private Task WriteResultAsync<T>(JsonElement id, T result, JsonTypeInfo<JsonRpcResponse<T>> typeInfo, CancellationToken ct) =>
+    private Task WriteResultAsync<T>(JsonElement id, T result, JsonTypeInfo<JsonRpcResponse<T>> typeInfo,
+        CancellationToken ct) =>
         transport.WriteMessageAsync(new JsonRpcResponse<T>("2.0", id.Clone(), result), typeInfo, ct);
 
     private Task PublishDiagnosticsAsync(string uri, LspDiagnostic[] diagnostics, CancellationToken ct) =>
         transport.WriteMessageAsync(
-            new JsonRpcNotification<LspPublishDiagnosticsParams>("2.0", "textDocument/publishDiagnostics", new(uri, diagnostics)),
+            new JsonRpcNotification<LspPublishDiagnosticsParams>("2.0", "textDocument/publishDiagnostics",
+                new(uri, diagnostics)),
             LspJsonContext.Default.JsonRpcNotificationLspPublishDiagnosticsParams, ct);
 
     private Task SendErrorAsync(JsonElement id, int code, string message, CancellationToken ct) =>
@@ -308,7 +328,8 @@ public sealed class LspServer(
             new JsonRpcErrorResponse("2.0", id.Clone(), new JsonRpcErrorObject(code, message)),
             LspJsonContext.Default.JsonRpcErrorResponse, ct);
 
-    private static string GetDocUri(JsonElement @params) => @params.GetProperty("textDocument").GetProperty("uri").GetString()!;
+    private static string GetDocUri(JsonElement @params) =>
+        @params.GetProperty("textDocument").GetProperty("uri").GetString()!;
 
     private static LspPosition ReadPosition(JsonElement pos) =>
         new(pos.GetProperty("line").GetInt32(), pos.GetProperty("character").GetInt32());

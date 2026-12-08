@@ -1,7 +1,15 @@
 namespace Papyra.Server.Schema;
 
 public enum SchemaTypeKind {
-    Object, List, String, Int, Float, Bool, Enum, DefRef, Opaque
+    Object,
+    List,
+    String,
+    Int,
+    Float,
+    Bool,
+    Enum,
+    DefRef,
+    Opaque
 }
 
 public sealed class SchemaType(Action<SchemaType>? populate = null) {
@@ -13,7 +21,12 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
     private string? _fullName;
 
     public required string Name { get; init; }
-    public string FullName { get => _fullName ?? Name; init => _fullName = value; }
+
+    public string FullName {
+        get => _fullName ?? Name;
+        init => _fullName = value;
+    }
+
     public string? BaseTypeName { get; init; }
     public string? AssemblyName { get; init; }
     public required SchemaTypeKind Kind { get; init; }
@@ -24,8 +37,19 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
     public IReadOnlyList<string> EnumValues { get; init; } = [];
     public bool IsFlagsEnum { get; init; }
 
-    public Dictionary<string, SchemaField> Fields { get { EnsurePopulated(); return _fields; } }
-    public Dictionary<string, SchemaField> Aliases { get { EnsurePopulated(); return _aliases; } }
+    public Dictionary<string, SchemaField> Fields {
+        get {
+            EnsurePopulated();
+            return _fields;
+        }
+    }
+
+    public Dictionary<string, SchemaField> Aliases {
+        get {
+            EnsurePopulated();
+            return _aliases;
+        }
+    }
 
     public static SchemaType String { get; } = new() { Name = "string", Kind = SchemaTypeKind.String };
     public static SchemaType Int { get; } = new() { Name = "int", Kind = SchemaTypeKind.Int };
@@ -42,14 +66,15 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
         Description = $"Reference to a `{defTypeName}` by its `defName`."
     };
 
-    public static SchemaType ListOf(SchemaType itemType, string itemElementName = "li", string? description = null) => new() {
-        Name = $"List<{itemType.Name}>",
-        Kind = SchemaTypeKind.List,
-        ItemType = itemType,
-        ItemElementName = itemElementName,
-        Description = description,
-        AllowRepeatableChildren = true
-    };
+    public static SchemaType ListOf(SchemaType itemType, string itemElementName = "li", string? description = null) =>
+        new() {
+            Name = $"List<{itemType.Name}>",
+            Kind = SchemaTypeKind.List,
+            ItemType = itemType,
+            ItemElementName = itemElementName,
+            Description = description,
+            AllowRepeatableChildren = true
+        };
 
     public SchemaType WithField(
         string name, SchemaType type, string? defaultValue = null,
@@ -67,6 +92,7 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
             isAlias = true;
             return true;
         }
+
         field = null!;
         return false;
     }

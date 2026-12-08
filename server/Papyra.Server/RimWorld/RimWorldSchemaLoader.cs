@@ -26,7 +26,13 @@ public sealed class RimWorldLoadResult(
     }
 }
 
-internal enum MetaTypeKind : byte { Primitive, Named, Array, GenericInstance, Opaque }
+internal enum MetaTypeKind : byte {
+    Primitive,
+    Named,
+    Array,
+    GenericInstance,
+    Opaque
+}
 
 internal sealed class MetaTypeRef {
     public required MetaTypeKind Kind { get; init; }
@@ -36,12 +42,14 @@ internal sealed class MetaTypeRef {
     public string? AssemblyName { get; init; }
     public MetaTypeRef? ElementType { get; init; }
     public MetaTypeRef[]? GenericArguments { get; init; }
+
     public bool IsNullable =>
         Kind == MetaTypeKind.GenericInstance &&
         ElementType is { FullName: "System.Nullable`1" } &&
         GenericArguments is { Length: 1 };
 
-    public static MetaTypeRef OpaqueInstance { get; } = new() { Kind = MetaTypeKind.Opaque, FullName = "System.Object", SimpleName = "Object" };
+    public static MetaTypeRef OpaqueInstance { get; } = new()
+        { Kind = MetaTypeKind.Opaque, FullName = "System.Object", SimpleName = "Object" };
 }
 
 internal sealed record TypeEntry(
@@ -62,7 +70,10 @@ internal sealed record TypeEntry(
 internal sealed class LoadedModule : IDisposable {
     private readonly Dictionary<StringHandle, string> _namespaceCache = [];
     private readonly Dictionary<AssemblyReferenceHandle, string> _asmRefCache = [];
-    private readonly Dictionary<TypeReferenceHandle, (string FullName, string SimpleName, string? AssemblyName)> _typeRefCache = [];
+
+    private readonly Dictionary<TypeReferenceHandle, (string FullName, string SimpleName, string? AssemblyName)>
+        _typeRefCache = [];
+
     private readonly Dictionary<TypeDefinitionHandle, (string FullName, string SimpleName)> _typeDefNameCache = [];
 
     private bool _attrCtorsIndexed;
@@ -76,9 +87,26 @@ internal sealed class LoadedModule : IDisposable {
     public bool IsMod { get; }
     public MetadataSignatureProvider SignatureProvider { get; }
 
-    public HashSet<EntityHandle> FlagsAttrCtors { get { EnsureAttrCtorsIndexed(); return _flagsAttrCtors; } }
-    public HashSet<EntityHandle> UnsavedAttrCtors { get { EnsureAttrCtorsIndexed(); return _unsavedAttrCtors; } }
-    public HashSet<EntityHandle> LoadAliasAttrCtors { get { EnsureAttrCtorsIndexed(); return _loadAliasAttrCtors; } }
+    public HashSet<EntityHandle> FlagsAttrCtors {
+        get {
+            EnsureAttrCtorsIndexed();
+            return _flagsAttrCtors;
+        }
+    }
+
+    public HashSet<EntityHandle> UnsavedAttrCtors {
+        get {
+            EnsureAttrCtorsIndexed();
+            return _unsavedAttrCtors;
+        }
+    }
+
+    public HashSet<EntityHandle> LoadAliasAttrCtors {
+        get {
+            EnsureAttrCtorsIndexed();
+            return _loadAliasAttrCtors;
+        }
+    }
 
     private LoadedModule(PEReader peReader, MetadataReader reader, bool isMod) {
         PeReader = peReader;
@@ -95,6 +123,7 @@ internal sealed class LoadedModule : IDisposable {
             peReader.Dispose();
             return null;
         }
+
         return new LoadedModule(peReader, peReader.GetMetadataReader(), isMod);
     }
 
@@ -103,6 +132,7 @@ internal sealed class LoadedModule : IDisposable {
         if (!_namespaceCache.TryGetValue(handle, out var ns)) {
             _namespaceCache[handle] = ns = Reader.GetString(handle);
         }
+
         return ns;
     }
 
@@ -113,7 +143,9 @@ internal sealed class LoadedModule : IDisposable {
         var simple = Reader.GetString(td.Name);
         var full = td.IsNested
             ? $"{GetTypeDefName(td.GetDeclaringType()).FullName}+{simple}"
-            : GetCachedNamespace(td.Namespace) is { Length: > 0 } ns ? $"{ns}.{simple}" : simple;
+            : GetCachedNamespace(td.Namespace) is { Length: > 0 } ns
+                ? $"{ns}.{simple}"
+                : simple;
 
         return _typeDefNameCache[handle] = (full, simple);
     }
@@ -153,7 +185,8 @@ internal sealed class LoadedModule : IDisposable {
                 return (full, simple);
             case HandleKind.TypeSpecification:
                 try {
-                    var decoded = Reader.GetTypeSpecification((TypeSpecificationHandle)baseHandle).DecodeSignature(SignatureProvider, null);
+                    var decoded = Reader.GetTypeSpecification((TypeSpecificationHandle)baseHandle)
+                        .DecodeSignature(SignatureProvider, null);
                     return decoded is { Kind: MetaTypeKind.GenericInstance, ElementType: not null }
                         ? (decoded.ElementType.FullName, decoded.ElementType.SimpleName)
                         : (decoded.FullName, decoded.SimpleName);
@@ -197,9 +230,12 @@ internal sealed class LoadedModule : IDisposable {
     }
 
     private HashSet<EntityHandle>? MatchWellKnownAttr(StringHandle ns, StringHandle name) {
-        if (Reader.StringComparer.Equals(name, "FlagsAttribute") && Reader.StringComparer.Equals(ns, "System")) return _flagsAttrCtors;
-        if (Reader.StringComparer.Equals(name, "UnsavedAttribute") && Reader.StringComparer.Equals(ns, "Verse")) return _unsavedAttrCtors;
-        if (Reader.StringComparer.Equals(name, "LoadAliasAttribute") && Reader.StringComparer.Equals(ns, "Verse")) return _loadAliasAttrCtors;
+        if (Reader.StringComparer.Equals(name, "FlagsAttribute") && Reader.StringComparer.Equals(ns, "System"))
+            return _flagsAttrCtors;
+        if (Reader.StringComparer.Equals(name, "UnsavedAttribute") && Reader.StringComparer.Equals(ns, "Verse"))
+            return _unsavedAttrCtors;
+        if (Reader.StringComparer.Equals(name, "LoadAliasAttribute") && Reader.StringComparer.Equals(ns, "Verse"))
+            return _loadAliasAttrCtors;
         return null;
     }
 
@@ -222,11 +258,14 @@ internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatur
                 };
             }
         }
+
         return cache;
     }
 
     public MetaTypeRef GetPrimitiveType(PrimitiveTypeCode typeCode) =>
-        (uint)typeCode < PrimitiveCache.Length ? PrimitiveCache[(int)typeCode] ?? MetaTypeRef.OpaqueInstance : MetaTypeRef.OpaqueInstance;
+        (uint)typeCode < PrimitiveCache.Length
+            ? PrimitiveCache[(int)typeCode] ?? MetaTypeRef.OpaqueInstance
+            : MetaTypeRef.OpaqueInstance;
 
     public MetaTypeRef GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) {
         var (full, simple) = module.GetTypeDefName(handle);
@@ -247,22 +286,28 @@ internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatur
 
     public MetaTypeRef GetArrayType(MetaTypeRef elementType, ArrayShape shape) => GetSZArrayType(elementType);
 
-    public MetaTypeRef GetGenericInstantiation(MetaTypeRef genericType, ImmutableArray<MetaTypeRef> typeArguments) => new() {
-        Kind = MetaTypeKind.GenericInstance,
-        ElementType = genericType,
-        GenericArguments = [.. typeArguments],
-        FullName = genericType.FullName,
-        SimpleName = genericType.SimpleName
-    };
+    public MetaTypeRef GetGenericInstantiation(MetaTypeRef genericType, ImmutableArray<MetaTypeRef> typeArguments) =>
+        new() {
+            Kind = MetaTypeKind.GenericInstance,
+            ElementType = genericType,
+            GenericArguments = [.. typeArguments],
+            FullName = genericType.FullName,
+            SimpleName = genericType.SimpleName
+        };
 
     public MetaTypeRef GetByReferenceType(MetaTypeRef elementType) => elementType;
     public MetaTypeRef GetPointerType(MetaTypeRef elementType) => MetaTypeRef.OpaqueInstance;
     public MetaTypeRef GetPinnedType(MetaTypeRef elementType) => elementType;
-    public MetaTypeRef GetModifiedType(MetaTypeRef modifier, MetaTypeRef unmodifiedType, bool isRequired) => unmodifiedType;
+
+    public MetaTypeRef GetModifiedType(MetaTypeRef modifier, MetaTypeRef unmodifiedType, bool isRequired) =>
+        unmodifiedType;
+
     public MetaTypeRef GetFunctionPointerType(MethodSignature<MetaTypeRef> signature) => MetaTypeRef.OpaqueInstance;
     public MetaTypeRef GetGenericMethodParameter(object? genericContext, int index) => MetaTypeRef.OpaqueInstance;
     public MetaTypeRef GetGenericTypeParameter(object? genericContext, int index) => MetaTypeRef.OpaqueInstance;
-    public MetaTypeRef GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+
+    public MetaTypeRef GetTypeFromSpecification(MetadataReader reader, object? genericContext,
+        TypeSpecificationHandle handle, byte rawTypeKind) =>
         reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
 }
 
@@ -296,13 +341,15 @@ public static class RimWorldSchemaLoader {
         var ownedResources = new List<IDisposable>(1 + env.ModAssemblyPaths.Count);
         try {
             var baseMod = LoadedModule.TryLoadInMemory(env.BaseAssemblyPath, isMod: false)
-                ?? throw new InvalidDataException($"Assembly has no .NET metadata: {env.BaseAssemblyPath}");
+                          ?? throw new InvalidDataException($"Assembly has no .NET metadata: {env.BaseAssemblyPath}");
             loadedModules.Add(baseMod);
 
             foreach (var modDll in env.ModAssemblyPaths) {
                 try {
                     if (LoadedModule.TryLoadInMemory(modDll, isMod: true) is { } mod) loadedModules.Add(mod);
-                } catch { /* ignore unreadable/non-.NET DLLs */ }
+                } catch {
+                    /* ignore unreadable/non-.NET DLLs */
+                }
             }
 
             ownedResources.AddRange(loadedModules);
@@ -328,12 +375,18 @@ public static class RimWorldSchemaLoader {
         private readonly HashSet<string> _defTypeFullNames = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _objectCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SchemaType> _enumCache = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, IReadOnlyList<SubclassCandidate>> _subclassesCache = new(StringComparer.Ordinal);
+
+        private readonly Dictionary<string, IReadOnlyList<SubclassCandidate>> _subclassesCache =
+            new(StringComparer.Ordinal);
+
         private readonly Dictionary<string, bool> _customLoaderCache = new(StringComparer.Ordinal);
         private readonly Dictionary<TypeEntry, Dictionary<string, string>> _ownCtorDefaultsCache = [];
-        private readonly Dictionary<TypeEntry, (ConstantTypeCode UnderlyingType, Dictionary<long, string> Map)> _enumValueNameCache = [];
 
-        public LazySchemaIndex(List<LoadedModule> modules, IReadOnlyList<string> searchDirs, List<IDisposable> ownedResources) {
+        private readonly Dictionary<TypeEntry, (ConstantTypeCode UnderlyingType, Dictionary<long, string> Map)>
+            _enumValueNameCache = [];
+
+        public LazySchemaIndex(List<LoadedModule> modules, IReadOnlyList<string> searchDirs,
+            List<IDisposable> ownedResources) {
             _searchDirs = searchDirs;
             _ownedResources = ownedResources;
             var estimated = modules.Sum(m => m.Reader.TypeDefinitions.Count);
@@ -354,6 +407,7 @@ public static class RimWorldSchemaLoader {
                         if (!_directSubclasses.TryGetValue(entry.BaseTypeFullName, out var children)) {
                             _directSubclasses[entry.BaseTypeFullName] = children = [];
                         }
+
                         children.Add(entry);
                     }
                 }
@@ -419,7 +473,8 @@ public static class RimWorldSchemaLoader {
                 var schemaType = GetOrCreateObjectType(defEntry);
                 rootDefsType.WithField(defEntry.XmlName, schemaType, description: schemaType.Description,
                     declaringType: "Defs", isFromMod: defEntry.IsMod);
-                if (defEntry.IsMod) modDefs++; else vanillaDefs++;
+                if (defEntry.IsMod) modDefs++;
+                else vanillaDefs++;
             }
 
             return (registry, vanillaDefs, modDefs, _typesByFullName.Count);
@@ -470,6 +525,7 @@ public static class RimWorldSchemaLoader {
             if (!string.IsNullOrWhiteSpace(typeRef.AssemblyName) && TryLoadExternalModule(typeRef.AssemblyName)) {
                 return _externalTypesByFullName.GetValueOrDefault(typeRef.FullName);
             }
+
             return null;
         }
 
@@ -480,8 +536,12 @@ public static class RimWorldSchemaLoader {
             foreach (var dir in _searchDirs) {
                 var candidate = Path.Combine(dir, assemblyName + ".dll");
                 if (!File.Exists(candidate)) continue;
-                try { loaded = LoadedModule.TryLoadInMemory(candidate, isMod: false); if (loaded is not null) break; }
-                catch { /* ignore unreadable DLL */ }
+                try {
+                    loaded = LoadedModule.TryLoadInMemory(candidate, isMod: false);
+                    if (loaded is not null) break;
+                } catch {
+                    /* ignore unreadable DLL */
+                }
             }
 
             _externalModules[assemblyName] = loaded;
@@ -493,6 +553,7 @@ public static class RimWorldSchemaLoader {
                     _externalTypesByFullName.TryAdd(entry.FullName, entry);
                 }
             }
+
             return true;
         }
 
@@ -527,7 +588,9 @@ public static class RimWorldSchemaLoader {
             }
 
             var ctorDefaults = new Dictionary<string, string>(StringComparer.Ordinal);
-            var fieldsByName = new Dictionary<string, (LoadedModule Module, FieldDefinitionHandle Handle, TypeEntry Declaring)>(StringComparer.Ordinal);
+            var fieldsByName =
+                new Dictionary<string, (LoadedModule Module, FieldDefinitionHandle Handle, TypeEntry Declaring)>(
+                    StringComparer.Ordinal);
 
             for (var i = chain.Count - 1; i >= 0; i--) {
                 var current = chain[i];
@@ -565,7 +628,8 @@ public static class RimWorldSchemaLoader {
             if (_ownCtorDefaultsCache.TryGetValue(entry, out var cached)) return cached;
             var own = new Dictionary<string, string>(StringComparer.Ordinal);
             CtorDefaultExtractor.ExtractOwnDefaults(
-                entry.Module, entry.Module.Reader.GetTypeDefinition(entry.Handle), ResolveTypeRef, FormatEnumValue, own);
+                entry.Module, entry.Module.Reader.GetTypeDefinition(entry.Handle), ResolveTypeRef, FormatEnumValue,
+                own);
             return _ownCtorDefaultsCache[entry] = own;
         }
 
@@ -579,10 +643,12 @@ public static class RimWorldSchemaLoader {
                 var blob = reader.GetBlobReader(ca.Value);
                 if (blob.Length < 3 || blob.ReadUInt16() != 0x0001 || blob.ReadByte() != 1) return true;
             }
+
             return false;
         }
 
-        private static void AddLoadAliases(LoadedModule module, FieldDefinition fd, SchemaType schemaType, SchemaField field) {
+        private static void AddLoadAliases(LoadedModule module, FieldDefinition fd, SchemaType schemaType,
+            SchemaField field) {
             var reader = module.Reader;
             foreach (var cah in fd.GetCustomAttributes()) {
                 var ca = reader.GetCustomAttribute(cah);
@@ -600,14 +666,17 @@ public static class RimWorldSchemaLoader {
             if (typeRef.Kind == MetaTypeKind.Array && typeRef.ElementType is not null) {
                 return SchemaType.ListOf(ConvertFieldType(typeRef.ElementType));
             }
+
             if (typeRef is { Kind: MetaTypeKind.GenericInstance, ElementType: not null, GenericArguments: not null }) {
                 var elemFull = typeRef.ElementType.FullName;
                 if (elemFull is "System.Collections.Generic.List`1" or "System.Collections.Generic.HashSet`1"
-                    or "System.Collections.Generic.IList`1" or "System.Collections.Generic.IEnumerable`1" &&
+                        or "System.Collections.Generic.IList`1" or "System.Collections.Generic.IEnumerable`1" &&
                     typeRef.GenericArguments.Length == 1) {
                     return SchemaType.ListOf(ConvertFieldType(typeRef.GenericArguments[0]));
                 }
-                if (elemFull is "System.Collections.Generic.Dictionary`2" or "System.Collections.Generic.IDictionary`2") {
+
+                if (elemFull is "System.Collections.Generic.Dictionary`2"
+                    or "System.Collections.Generic.IDictionary`2") {
                     return SchemaType.Opaque(FormatGenericName(typeRef), "Dictionary element.");
                 }
             }
@@ -616,8 +685,10 @@ public static class RimWorldSchemaLoader {
                 return typeRef.PrimitiveType switch {
                     PrimitiveTypeCode.String => SchemaType.String,
                     PrimitiveTypeCode.Boolean => SchemaType.Bool,
-                    PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16
-                        or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 => SchemaType.Int,
+                    PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or PrimitiveTypeCode.Int16
+                        or PrimitiveTypeCode.UInt16
+                        or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or PrimitiveTypeCode.Int64
+                        or PrimitiveTypeCode.UInt64 => SchemaType.Int,
                     PrimitiveTypeCode.Single or PrimitiveTypeCode.Double => SchemaType.Float,
                     _ => SchemaType.Opaque(typeRef.SimpleName)
                 };
@@ -627,17 +698,20 @@ public static class RimWorldSchemaLoader {
             if (fullName is "Verse.TaggedString" or "System.String") return SchemaType.String;
             if (fullName == "System.Type") return SystemTypeSchema;
             if (fullName == "System.Decimal") return SchemaType.Float;
-            if (fullName.StartsWith("UnityEngine.", StringComparison.Ordinal) || fullName.StartsWith("System.", StringComparison.Ordinal)) {
+            if (fullName.StartsWith("UnityEngine.", StringComparison.Ordinal) ||
+                fullName.StartsWith("System.", StringComparison.Ordinal)) {
                 return SchemaType.Opaque(typeRef.SimpleName);
             }
 
             var resolved = ResolveTypeRef(typeRef);
             if (resolved is null) return SchemaType.Opaque(typeRef.SimpleName);
             if (resolved.IsEnum) return GetOrCreateEnumType(resolved);
-            if (_defTypeFullNames.Contains(resolved.FullName)) return SchemaType.DefRef(resolved.XmlName, resolved.FullName);
+            if (_defTypeFullNames.Contains(resolved.FullName))
+                return SchemaType.DefRef(resolved.XmlName, resolved.FullName);
             if (resolved.IsInterface || resolved.HasGenericParameters || IsParseHelperScalar(resolved.FullName)) {
                 return SchemaType.Opaque(resolved.Name);
             }
+
             return GetOrCreateObjectType(resolved);
         }
 
@@ -655,7 +729,8 @@ public static class RimWorldSchemaLoader {
             }
 
             var isFlags = module.FlagsAttrCtors.Count > 0 &&
-                          td.GetCustomAttributes().Any(cah => module.FlagsAttrCtors.Contains(reader.GetCustomAttribute(cah).Constructor));
+                          td.GetCustomAttributes().Any(cah =>
+                              module.FlagsAttrCtors.Contains(reader.GetCustomAttribute(cah).Constructor));
 
             return _enumCache[enumEntry.FullName] = new SchemaType {
                 Name = enumEntry.Name,
@@ -684,6 +759,7 @@ public static class RimWorldSchemaLoader {
                         map.TryAdd(val, reader.GetString(fd.Name));
                     }
                 }
+
                 _enumValueNameCache[enumEntry] = cached = (underlying, map);
             }
 
@@ -697,7 +773,8 @@ public static class RimWorldSchemaLoader {
         }
 
         private static bool IsEnumConstant(FieldAttributes attrs) =>
-            (attrs & (FieldAttributes.Static | FieldAttributes.HasDefault)) == (FieldAttributes.Static | FieldAttributes.HasDefault);
+            (attrs & (FieldAttributes.Static | FieldAttributes.HasDefault)) ==
+            (FieldAttributes.Static | FieldAttributes.HasDefault);
 
         private static long? TryReadConstantInt64(ConstantTypeCode typeCode, ref BlobReader blob) => typeCode switch {
             ConstantTypeCode.SByte => blob.ReadSByte(),
@@ -711,10 +788,13 @@ public static class RimWorldSchemaLoader {
             _ => null
         };
 
-        private string? ResolveFieldDefault(string fieldName, MetaTypeRef fieldMetaType, SchemaType fieldSchemaType, Dictionary<string, string> ctorDefaults) {
-            if (fieldSchemaType.Kind is not (SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.String)) {
+        private string? ResolveFieldDefault(string fieldName, MetaTypeRef fieldMetaType, SchemaType fieldSchemaType,
+            Dictionary<string, string> ctorDefaults) {
+            if (fieldSchemaType.Kind is not (SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool
+                or SchemaTypeKind.Enum or SchemaTypeKind.String)) {
                 return null;
             }
+
             if (ctorDefaults.TryGetValue(fieldName, out var explicitDefault)) return explicitDefault;
             return fieldSchemaType.Kind != SchemaTypeKind.String
                 ? CtorDefaultExtractor.GetClrDefault(fieldMetaType, ResolveTypeRef, FormatEnumValue)
@@ -729,9 +809,11 @@ public static class RimWorldSchemaLoader {
             var result = reader.GetTypeDefinition(entry.Handle).GetMethods()
                 .Any(mh => reader.StringComparer.Equals(reader.GetMethodDefinition(mh).Name, "LoadDataFromXmlCustom"));
 
-            if (!result && entry.BaseTypeFullName is not null && ResolveByFullName(entry.BaseTypeFullName) is { } baseEntry) {
+            if (!result && entry.BaseTypeFullName is not null &&
+                ResolveByFullName(entry.BaseTypeFullName) is { } baseEntry) {
                 result = HasCustomLoader(baseEntry, depth + 1);
             }
+
             return _customLoaderCache[entry.FullName] = result;
         }
 
@@ -744,7 +826,9 @@ public static class RimWorldSchemaLoader {
             var baseName = git.ElementType?.SimpleName ?? git.SimpleName;
             var tick = baseName.IndexOf('`');
             if (tick >= 0) baseName = baseName[..tick];
-            var args = git.GenericArguments is not null ? string.Join(", ", git.GenericArguments.Select(a => a.SimpleName)) : "";
+            var args = git.GenericArguments is not null
+                ? string.Join(", ", git.GenericArguments.Select(a => a.SimpleName))
+                : "";
             return $"{baseName}<{args}>";
         }
     }

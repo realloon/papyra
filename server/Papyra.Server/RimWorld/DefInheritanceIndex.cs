@@ -74,6 +74,7 @@ public sealed record DefEntry(
     TextRange DefNameRange);
 
 public sealed record InheritedFieldValue(string Value, string SourceName, string SourceLabel);
+
 public sealed record SourceLocation(string Uri, TextRange Range);
 
 public sealed record ParentChainResolution(
@@ -109,7 +110,8 @@ public sealed class DefInheritanceIndex {
     public int NamedDefVersion { get; private set; }
     public int DefVersion { get; private set; }
 
-    public static DefInheritanceIndex Load(RimWorldEnvironment env, string? workspaceRoot, string? cacheDirectory = null) {
+    public static DefInheritanceIndex Load(RimWorldEnvironment env, string? workspaceRoot,
+        string? cacheDirectory = null) {
         var sw = Stopwatch.StartNew();
         var index = new DefInheritanceIndex();
 
@@ -153,6 +155,7 @@ public sealed class DefInheritanceIndex {
             index._vanillaByName.TryAdd(entry.Name, entry);
             index.VanillaNamedDefCount++;
         }
+
         foreach (var def in vanillaDefs) {
             index.AddVanillaDef(def);
             index.VanillaDefCount++;
@@ -162,6 +165,7 @@ public sealed class DefInheritanceIndex {
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot)) {
             var modTargets = new List<(string FilePath, string SourceLabel)>();
             var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             void CollectModDir(string? dir) {
                 if (dir is not null && seenDirs.Add(dir)) CollectXmlFiles(dir, "Mod", modTargets);
             }
@@ -173,8 +177,15 @@ public sealed class DefInheritanceIndex {
             if (modTargets.Count > 0) {
                 foreach (var (uri, doc, named, defs) in ParseModFilesInParallel(modTargets)) {
                     index._modDocs[uri] = doc;
-                    foreach (var entry in named) { index.AddModNamed(entry); index.ModNamedDefCount++; }
-                    foreach (var def in defs) { index.AddModDef(def); index.ModDefCount++; }
+                    foreach (var entry in named) {
+                        index.AddModNamed(entry);
+                        index.ModNamedDefCount++;
+                    }
+
+                    foreach (var def in defs) {
+                        index.AddModDef(def);
+                        index.ModDefCount++;
+                    }
                 }
             }
         }
@@ -190,7 +201,8 @@ public sealed class DefInheritanceIndex {
 
         var newNamed = new List<NamedDefEntry>();
         var newDefs = new List<DefEntry>();
-        ExtractDocumentTopLevel(document, uri, filePath, Path.GetFileName(filePath), isFromMod, sourceLabel, newNamed, newDefs);
+        ExtractDocumentTopLevel(document, uri, filePath, Path.GetFileName(filePath), isFromMod, sourceLabel, newNamed,
+            newDefs);
 
         if (!isFromMod) {
             foreach (var entry in newNamed) _vanillaByName.TryAdd(entry.Name, entry);
@@ -231,6 +243,7 @@ public sealed class DefInheritanceIndex {
         foreach (var modList in _modByName.Values) {
             if (modList.Count > 0) yield return modList[0];
         }
+
         foreach (var (name, entry) in _vanillaByName) {
             if (!_modByName.ContainsKey(name)) yield return entry;
         }
@@ -240,9 +253,11 @@ public sealed class DefInheritanceIndex {
         foreach (var tag in compatibleDefTagNames) {
             if (FindModDef(tag, defName) is { } modDef) return modDef;
         }
+
         foreach (var tag in compatibleDefTagNames) {
             if (_vanillaDefsByTag.TryGetValue(tag, out var dict) && dict.TryGetValue(defName, out var def)) return def;
         }
+
         return null;
     }
 
@@ -266,6 +281,7 @@ public sealed class DefInheritanceIndex {
                     foreach (var d in dict.Values) yield return d;
                 }
             }
+
             yield break;
         }
 
@@ -290,6 +306,7 @@ public sealed class DefInheritanceIndex {
                 }
             }
         }
+
         return results;
     }
 
@@ -301,6 +318,7 @@ public sealed class DefInheritanceIndex {
             if (root is null || root.Name != schema.RootElementName) continue;
             CollectDefReferences(root, schema.RootType, doc, uri, schema, defName, compatibleExpectedTags, results);
         }
+
         return results;
     }
 
@@ -332,7 +350,10 @@ public sealed class DefInheritanceIndex {
         out bool chainResolved) {
         chainResolved = true;
         if (cutOffInSelf) return null;
-        if (resolution.HasCycle) { chainResolved = false; return null; }
+        if (resolution.HasCycle) {
+            chainResolved = false;
+            return null;
+        }
 
         foreach (var ancestor in resolution.Ancestors) {
             var match = FindDescendantAlongPath(ancestor.Element, fieldNames, out var cutOff);
@@ -341,6 +362,7 @@ public sealed class DefInheritanceIndex {
                     ? new InheritedFieldValue(match.InnerText ?? "", ancestor.Name, ancestor.SourceLabel)
                     : null;
             }
+
             if (cutOff) return null;
         }
 
@@ -373,14 +395,17 @@ public sealed class DefInheritanceIndex {
 
             if (container is { HasChildren: true }) {
                 foreach (var child in container.Children) {
-                    if (!child.IsOpenTagComplete || string.IsNullOrEmpty(child.Name) || results.ContainsKey(child.Name)) {
+                    if (!child.IsOpenTagComplete || string.IsNullOrEmpty(child.Name) ||
+                        results.ContainsKey(child.Name)) {
                         continue;
                     }
+
                     results[child.Name] = IsScalarXmlElement(child)
                         ? new InheritedFieldValue(child.InnerText ?? "", ancestor.Name, ancestor.SourceLabel)
                         : null;
                 }
             }
+
             if (cutOff) break;
         }
     }
@@ -391,6 +416,7 @@ public sealed class DefInheritanceIndex {
                 if (d.DefName == defName) return d;
             }
         }
+
         return null;
     }
 
@@ -404,12 +430,17 @@ public sealed class DefInheritanceIndex {
             if (!current.HasChildren) return null;
             XmlElement? next = null;
             foreach (var child in current.Children) {
-                if (child.IsOpenTagComplete && child.Name == segment) { next = child; break; }
+                if (child.IsOpenTagComplete && child.Name == segment) {
+                    next = child;
+                    break;
+                }
             }
+
             if (next is null) return null;
             if (HasInheritFalse(next)) cutOff = true;
             current = next;
         }
+
         return current;
     }
 
@@ -417,6 +448,7 @@ public sealed class DefInheritanceIndex {
         if (!_vanillaDefsByTag.TryGetValue(def.DefTagName, out var dict)) {
             _vanillaDefsByTag[def.DefTagName] = dict = new Dictionary<string, DefEntry>(StringComparer.Ordinal);
         }
+
         dict.TryAdd(def.DefName, def);
     }
 
@@ -433,6 +465,7 @@ public sealed class DefInheritanceIndex {
                 if (list.Count == 0) _modByName.Remove(old.Name);
             }
         }
+
         return true;
     }
 
@@ -449,6 +482,7 @@ public sealed class DefInheritanceIndex {
                 if (list.Count == 0) _modDefsByTag.Remove(old.DefTagName);
             }
         }
+
         return true;
     }
 
@@ -476,14 +510,18 @@ public sealed class DefInheritanceIndex {
                     XmlParser.ScanDefs(
                         text, intern,
                         (name, parent, tag, isAbs, range, elem) => named.Add(new NamedDefEntry(
-                            name, parent, tag, isAbs, isFromMod: false, sourceLabel, uri, filePath, fileName, range, elem)),
+                            name, parent, tag, isAbs, isFromMod: false, sourceLabel, uri, filePath, fileName, range,
+                            elem)),
                         (defName, tag, label, range) => defs.Add(new DefEntry(
                             defName, tag, label, IsFromMod: false, sourceLabel, uri, filePath, fileName, range)));
 
                     if (named.Count > 0 || defs.Count > 0) {
                         perFile[i] = (named.Count > 0 ? named : null, defs.Count > 0 ? defs : null);
                     }
-                } catch { /* skip unreadable XML */ }
+                } catch {
+                    /* skip unreadable XML */
+                }
+
                 return intern;
             },
             _ => { });
@@ -494,11 +532,13 @@ public sealed class DefInheritanceIndex {
             if (named is not null) allNamed.AddRange(named);
             if (defs is not null) allDefs.AddRange(defs);
         }
+
         return (allNamed, allDefs);
     }
 
-    private static List<(string Uri, XmlDocument Doc, List<NamedDefEntry> Named, List<DefEntry> Defs)> ParseModFilesInParallel(
-        List<(string FilePath, string SourceLabel)> targets) {
+    private static List<(string Uri, XmlDocument Doc, List<NamedDefEntry> Named, List<DefEntry> Defs)>
+        ParseModFilesInParallel(
+            List<(string FilePath, string SourceLabel)> targets) {
         var perFile = new (string Uri, XmlDocument Doc, List<NamedDefEntry> Named, List<DefEntry> Defs)?[targets.Count];
 
         Parallel.For(0, targets.Count, i => {
@@ -511,15 +551,19 @@ public sealed class DefInheritanceIndex {
                 var uri = new Uri(filePath).AbsoluteUri;
                 var named = new List<NamedDefEntry>();
                 var defs = new List<DefEntry>();
-                ExtractDocumentTopLevel(doc, uri, filePath, Path.GetFileName(filePath), isFromMod: true, sourceLabel, named, defs);
+                ExtractDocumentTopLevel(doc, uri, filePath, Path.GetFileName(filePath), isFromMod: true, sourceLabel,
+                    named, defs);
                 perFile[i] = (uri, doc, named, defs);
-            } catch { /* skip unreadable XML */ }
+            } catch {
+                /* skip unreadable XML */
+            }
         });
 
         var results = new List<(string, XmlDocument, List<NamedDefEntry>, List<DefEntry>)>(targets.Count);
         foreach (var item in perFile) {
             if (item is not null) results.Add(item.Value);
         }
+
         return results;
     }
 
@@ -578,23 +622,29 @@ public sealed class DefInheritanceIndex {
                     compatibleExpectedTags.Contains(effectiveType.Name)) {
                     results.Add(new SourceLocation(uri, doc.Source.GetRange(el.InnerTextSpan ?? el.NameSpan)));
                 }
+
                 break;
 
             case SchemaTypeKind.Object when el.HasChildren:
                 foreach (var child in el.Children) {
                     if (child.IsOpenTagComplete && !string.IsNullOrEmpty(child.Name) &&
                         effectiveType.TryResolveField(child.Name, out var field, out _)) {
-                        CollectDefReferences(child, field.Type, doc, uri, schema, targetDefName, compatibleExpectedTags, results);
+                        CollectDefReferences(child, field.Type, doc, uri, schema, targetDefName, compatibleExpectedTags,
+                            results);
                     }
                 }
+
                 break;
 
-            case SchemaTypeKind.List when el.HasChildren && effectiveType.ItemType is { Kind: not SchemaTypeKind.Opaque }:
+            case SchemaTypeKind.List
+                when el.HasChildren && effectiveType.ItemType is { Kind: not SchemaTypeKind.Opaque }:
                 foreach (var child in el.Children) {
                     if (child.IsOpenTagComplete && child.Name == effectiveType.ItemElementName) {
-                        CollectDefReferences(child, effectiveType.ItemType, doc, uri, schema, targetDefName, compatibleExpectedTags, results);
+                        CollectDefReferences(child, effectiveType.ItemType, doc, uri, schema, targetDefName,
+                            compatibleExpectedTags, results);
                     }
                 }
+
                 break;
         }
     }
@@ -608,8 +658,11 @@ public sealed class DefInheritanceIndex {
 
     private bool IsRimWorldDataPath(string filePath) {
         if (_rimWorldDataDir is null) return false;
-        try { return Path.GetFullPath(filePath).StartsWith(_rimWorldDataDir, StringComparison.OrdinalIgnoreCase); }
-        catch { return false; }
+        try {
+            return Path.GetFullPath(filePath).StartsWith(_rimWorldDataDir, StringComparison.OrdinalIgnoreCase);
+        } catch {
+            return false;
+        }
     }
 
     internal static XmlAttribute? GetAttr(XmlElement element, string name) {
@@ -617,6 +670,7 @@ public sealed class DefInheritanceIndex {
         foreach (var attr in element.Attributes) {
             if (attr.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return attr;
         }
+
         return null;
     }
 

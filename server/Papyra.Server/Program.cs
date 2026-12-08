@@ -10,13 +10,13 @@ var emptyAnalyzer = new DocumentAnalyzer(SchemaRegistry.EmptyDefs());
 var loadState = new RimWorldLoadResult?[1];
 var lastModDllFingerprint = "";
 
-void ReplaceLoad(RimWorldLoadResult? next) =>
-    Interlocked.Exchange(ref loadState[0], next)?.Dispose();
+void ReplaceLoad(RimWorldLoadResult? next) => Interlocked.Exchange(ref loadState[0], next)?.Dispose();
 
 DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? workspaceRoot) {
     var env = RimWorldLocator.Discover(configuredRimWorldPath, workspaceRoot);
     if (env is null) {
-        Console.Error.WriteLine("[Papyra] RimWorld installation not found. Set 'papyra.rimworldPath' in VS Code settings.");
+        Console.Error.WriteLine(
+            "[Papyra] RimWorld installation not found. Set 'papyra.rimworldPath' in VS Code settings.");
         return emptyAnalyzer;
     }
 
@@ -26,7 +26,12 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
     try {
         inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
     } catch {
-        try { schemaTask.GetAwaiter().GetResult().Dispose(); } catch { /* preserve primary failure */ }
+        try {
+            schemaTask.GetAwaiter().GetResult().Dispose();
+        } catch {
+            /* preserve primary failure */
+        }
+
         throw;
     }
 
@@ -34,7 +39,9 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
     ReplaceLoad(result);
     lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
 
-    var modNames = env.ModAssemblyPaths.Count > 0 ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName)) : "none";
+    var modNames = env.ModAssemblyPaths.Count > 0
+        ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
+        : "none";
     var xmlSource = inheritance.UsedVanillaCache ? "cached" : "parsed";
     Console.Error.WriteLine(
         $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
@@ -60,7 +67,9 @@ SchemaRegistry? ReloadSchemaOnDllChange(string? configuredRimWorldPath, string? 
             lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
             ReplaceLoad(result);
 
-            var modNames = env.ModAssemblyPaths.Count > 0 ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName)) : "none";
+            var modNames = env.ModAssemblyPaths.Count > 0
+                ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
+                : "none";
             Console.Error.WriteLine(
                 $"[Papyra] Hot-reloaded DLLs in {result.Elapsed.TotalMilliseconds:F0}ms: " +
                 $"{result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}].");
@@ -90,6 +99,7 @@ static string ComputeModDllFingerprint(IReadOnlyList<string> modAssemblyPaths) {
             sb.Append(path).Append("|err;");
         }
     }
+
     return sb.ToString();
 }
 

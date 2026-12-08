@@ -6,8 +6,17 @@ using Papyra.Server.Xml;
 
 namespace Papyra.Server.Analysis;
 
-public enum DiagnosticSeverity { Error = 1, Warning = 2, Information = 3, Hint = 4 }
-public enum DiagnosticTag { Unnecessary = 1, Deprecated = 2 }
+public enum DiagnosticSeverity {
+    Error = 1,
+    Warning = 2,
+    Information = 3,
+    Hint = 4
+}
+
+public enum DiagnosticTag {
+    Unnecessary = 1,
+    Deprecated = 2
+}
 
 public sealed record AnalysisDiagnostic(
     string Code,
@@ -27,7 +36,14 @@ public sealed record CodeActionCandidate(
     IReadOnlyList<TextEdit> Edits,
     IReadOnlyList<AnalysisDiagnostic> Diagnostics);
 
-public enum CompletionKind { Field = 5, Class = 7, Property = 10, Keyword = 14, Reference = 18, EnumMember = 20 }
+public enum CompletionKind {
+    Field = 5,
+    Class = 7,
+    Property = 10,
+    Keyword = 14,
+    Reference = 18,
+    EnumMember = 20
+}
 
 public sealed record CompletionCandidate(
     string Label,
@@ -40,6 +56,7 @@ public sealed record CompletionCandidate(
     bool TriggerSuggest = false);
 
 public sealed record HoverResult(string Markdown, TextSpan Span);
+
 public sealed record DefinitionResult(string Uri, TextRange TargetRange);
 
 public sealed record AnalyzerOptions {
@@ -51,31 +68,44 @@ public sealed class DocumentAnalyzer(
     AnalyzerOptions? options = null,
     DefInheritanceIndex? inheritanceIndex = null) {
     private static readonly DiagnosticTag[] UnnecessaryTags = [DiagnosticTag.Unnecessary];
+
     private static readonly CompletionCandidate[] BoolCompletions = [
         new("true", CompletionKind.Keyword, "bool", "Boolean true"),
         new("false", CompletionKind.Keyword, "bool", "Boolean false")
     ];
+
     private static readonly CompletionCandidate[] BoolAttrCompletions = [
         new("True", CompletionKind.Keyword, "bool", null),
         new("False", CompletionKind.Keyword, "bool", null)
     ];
 
-    private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[] TopLevelAttrs = [
-        ("ParentName", "RimWorld inheritance", "Inherit fields from a base Def defined with `Name=\"...\"`.", "ParentName=\"$1\"$0", true),
-        ("Name", "RimWorld inheritance", "Register this Def as an inheritable base name.", "Name=\"$1\"$0", false),
-        ("Abstract", "RimWorld inheritance", "Mark as abstract template (not instantiated as a live Def).", "Abstract=\"$1\"$0", true),
-        ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.", "Class=\"$1\"$0", true),
-        ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting from `ParentName`.", "Inherit=\"False\"$0", false),
-        ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.", "MayRequire=\"$1\"$0", false),
-        ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.", "MayRequireAnyOf=\"$1\"$0", false)
-    ];
+    private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[]
+        TopLevelAttrs = [
+            ("ParentName", "RimWorld inheritance", "Inherit fields from a base Def defined with `Name=\"...\"`.",
+                "ParentName=\"$1\"$0", true),
+            ("Name", "RimWorld inheritance", "Register this Def as an inheritable base name.", "Name=\"$1\"$0", false),
+            ("Abstract", "RimWorld inheritance", "Mark as abstract template (not instantiated as a live Def).",
+                "Abstract=\"$1\"$0", true),
+            ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.",
+                "Class=\"$1\"$0", true),
+            ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting from `ParentName`.",
+                "Inherit=\"False\"$0", false),
+            ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.",
+                "MayRequire=\"$1\"$0", false),
+            ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.",
+                "MayRequireAnyOf=\"$1\"$0", false)
+        ];
 
     private static readonly (string Name, string Detail, string Doc, string Snippet, bool TriggerSuggest)[] ChildAttrs = [
-        ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.", "Class=\"$1\"$0", true),
-        ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting this subtree from parent.", "Inherit=\"False\"$0", false),
+        ("Class", "RimWorld polymorphism", "Override the concrete C# class instantiated for this element.",
+            "Class=\"$1\"$0", true),
+        ("Inherit", "RimWorld inheritance", "Set to `False` to stop inheriting this subtree from parent.",
+            "Inherit=\"False\"$0", false),
         ("IsNull", "RimWorld null marker", "Explicitly set this field to `null`.", "IsNull=\"True\"$0", false),
-        ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.", "MayRequire=\"$1\"$0", false),
-        ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.", "MayRequireAnyOf=\"$1\"$0", false)
+        ("MayRequire", "RimWorld conditional", "Load only when the specified packageId is active.",
+            "MayRequire=\"$1\"$0", false),
+        ("MayRequireAnyOf", "RimWorld conditional", "Load when any of the comma-separated packageIds are active.",
+            "MayRequireAnyOf=\"$1\"$0", false)
     ];
 
     private readonly Dictionary<string, HashSet<string>> _assignableDefTagsCache = new(StringComparer.Ordinal);
@@ -83,7 +113,9 @@ public sealed class DocumentAnalyzer(
     private int _cachedDefVersion = -1;
     private readonly Dictionary<string, CompletionCandidate[]> _defRefCompletionsCache = new(StringComparer.Ordinal);
     private int _cachedNamedDefVersion = -1;
-    private readonly Dictionary<string, CompletionCandidate[]> _parentNameCompletionsCache = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, CompletionCandidate[]>
+        _parentNameCompletionsCache = new(StringComparer.Ordinal);
 
     private XmlDocument? _lastDiagnosedDoc;
     private AnalyzerOptions? _lastDiagnosedOptions;
@@ -103,6 +135,7 @@ public sealed class DocumentAnalyzer(
                 diagnostics.Add(new AnalysisDiagnostic("PAP010", DiagnosticSeverity.Error, root.NameSpan,
                     $"Unknown root element '<{root.Name}>'. Expected '<{schema.RootElementName}>'."));
             }
+
             return diagnostics;
         }
 
@@ -161,7 +194,8 @@ public sealed class DocumentAnalyzer(
             Diagnostics: [diag])).ToList();
 
         if (redundantAll.Count >= 2) {
-            var merged = MergeDeletionSpans(redundantAll.Select(d => document.Source.ExpandToFullLinesIfAlone(d.Span)).ToArray());
+            var merged = MergeDeletionSpans(redundantAll.Select(d => document.Source.ExpandToFullLinesIfAlone(d.Span))
+                .ToArray());
             actions.Add(new CodeActionCandidate(
                 Title: $"Remove all redundant fields ({redundantAll.Count})",
                 Kind: "quickfix",
@@ -184,21 +218,25 @@ public sealed class DocumentAnalyzer(
                     ? new DefinitionResult(target.Uri, target.NameRange)
                     : null;
             }
+
             // Clicking on Mod-registered Name="..." returns itself so VS Code triggers Peek References
             if (GetAttrAtOffset(element, "Name", offset) is { } nameAttr) {
                 return InheritanceIndex.FindByName(nameAttr.Value) is { IsFromMod: true } self
                     ? new DefinitionResult(self.Uri, self.NameRange)
                     : null;
             }
+
             return null;
         }
 
-        if (element.InnerTextSpan is not { } valSpan || !valSpan.ContainsInclusive(offset) || string.IsNullOrWhiteSpace(element.InnerText)) {
+        if (element.InnerTextSpan is not { } valSpan || !valSpan.ContainsInclusive(offset) ||
+            string.IsNullOrWhiteSpace(element.InnerText)) {
             return null;
         }
 
         if (IsDefNameElement(element)) {
-            return InheritanceIndex.FindDefSingleTag(element.InnerText, element.Parent!.Name) is { IsFromMod: true } self
+            return InheritanceIndex.FindDefSingleTag(element.InnerText, element.Parent!.Name) is
+                { IsFromMod: true } self
                 ? new DefinitionResult(self.Uri, self.DefNameRange)
                 : null;
         }
@@ -212,21 +250,26 @@ public sealed class DocumentAnalyzer(
         return null;
     }
 
-    public IReadOnlyList<DefinitionResult> FindReferences(XmlDocument document, TextPosition position, bool includeDeclaration = true) {
+    public IReadOnlyList<DefinitionResult> FindReferences(XmlDocument document, TextPosition position,
+        bool includeDeclaration = true) {
         var offset = document.Source.GetOffset(position);
         var element = document.FindElementAt(offset);
         if (element is null) return [];
 
         if (IsTopLevelDef(element)) {
-            var targetName = (GetAttrAtOffset(element, "Name", offset) ?? GetAttrAtOffset(element, "ParentName", offset))?.Value;
-            if (targetName is null || InheritanceIndex.FindByName(targetName) is not { IsFromMod: true } target) return [];
+            var targetName =
+                (GetAttrAtOffset(element, "Name", offset) ?? GetAttrAtOffset(element, "ParentName", offset))?.Value;
+            if (targetName is null || InheritanceIndex.FindByName(targetName) is not
+                    { IsFromMod: true } target) return [];
 
             return BuildReferenceList(
                 includeDeclaration ? new DefinitionResult(target.Uri, target.NameRange) : null,
-                InheritanceIndex.FindParentReferences(targetName).Select(loc => new DefinitionResult(loc.Uri, loc.Range)));
+                InheritanceIndex.FindParentReferences(targetName)
+                    .Select(loc => new DefinitionResult(loc.Uri, loc.Range)));
         }
 
-        if (element.InnerTextSpan is not { } valSpan || !valSpan.ContainsInclusive(offset) || string.IsNullOrWhiteSpace(element.InnerText)) {
+        if (element.InnerTextSpan is not { } valSpan || !valSpan.ContainsInclusive(offset) ||
+            string.IsNullOrWhiteSpace(element.InnerText)) {
             return [];
         }
 
@@ -238,7 +281,8 @@ public sealed class DocumentAnalyzer(
 
         if (defTarget is not { IsFromMod: true }) return [];
 
-        var refs = InheritanceIndex.FindDefReferences(schema, defTarget.DefName, GetCompatibleDefTagNames(defTarget.DefTagName));
+        var refs = InheritanceIndex.FindDefReferences(schema, defTarget.DefName,
+            GetCompatibleDefTagNames(defTarget.DefTagName));
         return BuildReferenceList(
             includeDeclaration ? new DefinitionResult(defTarget.Uri, defTarget.DefNameRange) : null,
             refs.Select(loc => new DefinitionResult(loc.Uri, loc.Range)));
@@ -259,7 +303,8 @@ public sealed class DocumentAnalyzer(
             InheritanceIndex.FindDef(element.InnerText, GetAssignableDefTags(vr.Type)) is { } targetDef) {
             var defLines = new List<string>(3) { $"**{targetDef.DefName}** — `{targetDef.DefTagName}`" };
             if (targetDef.Label is not null) defLines.Add($"Label: `{targetDef.Label}`");
-            defLines.Add($"Defined in {targetDef.SourceLabel} (`{targetDef.FileName}:{targetDef.DefNameRange.Start.Line + 1}`)");
+            defLines.Add(
+                $"Defined in {targetDef.SourceLabel} (`{targetDef.FileName}:{targetDef.DefNameRange.Start.Line + 1}`)");
             return new HoverResult(string.Join("\n\n", defLines), valueSpan);
         }
 
@@ -271,14 +316,18 @@ public sealed class DocumentAnalyzer(
         var (type, field, isAlias) = resolved;
         var lines = new List<string>(5);
         if (field is not null && !IsTopLevelDef(element)) {
-            var header = field.DeclaringType is not null ? $"{type.Name} {field.DeclaringType}.{field.Name}" : $"{type.Name} {field.Name}";
+            var header = field.DeclaringType is not null
+                ? $"{type.Name} {field.DeclaringType}.{field.Name}"
+                : $"{type.Name} {field.Name}";
             lines.Add($"```csharp\n{header}\n```");
             if (isAlias) lines.Add($"Alias for `{field.Name}` (`[LoadAlias]`)");
             if (field.DefaultValue is not null) lines.Add($"Default: `{field.DefaultValue}`");
             if (IsScalarKind(type.Kind) && ResolveInheritedForElement(element) is { } inherited) {
                 lines.Add($"Inherited from `{inherited.SourceName}` ({inherited.SourceLabel}): `{inherited.Value}`");
             }
-            if ((field.Description ?? type.Description) is { } desc && !string.IsNullOrWhiteSpace(desc)) lines.Add(desc);
+
+            if ((field.Description ?? type.Description) is { } desc && !string.IsNullOrWhiteSpace(desc))
+                lines.Add(desc);
         } else {
             var header = type.BaseTypeName is not null ? $"{type.FullName} : {type.BaseTypeName}" : type.FullName;
             lines.Add($"```csharp\n{header}\n```");
@@ -293,10 +342,13 @@ public sealed class DocumentAnalyzer(
         var offset = document.Source.GetOffset(position);
         var content = document.Source.Content;
 
-        if (document.Root is null || (!document.Root.IsOpenTagComplete && document.Root.OpenTagSpan.ContainsInclusive(offset))) {
+        if (document.Root is null ||
+            (!document.Root.IsOpenTagComplete && document.Root.OpenTagSpan.ContainsInclusive(offset))) {
             var prefix = document.Root is not null || (offset > 0 && content[offset - 1] == '<') ? "" : "<";
-            return [new(schema.RootElementName, CompletionKind.Class, schema.RootType.Name, schema.RootType.Description,
-                InsertText: BuildTagSnippet(prefix, schema.RootElementName, SchemaTypeKind.Object), IsSnippet: true)];
+            return [
+                new(schema.RootElementName, CompletionKind.Class, schema.RootType.Name, schema.RootType.Description,
+                    InsertText: BuildTagSnippet(prefix, schema.RootElementName, SchemaTypeKind.Object), IsSnippet: true)
+            ];
         }
 
         if (schema.IgnoreUnrecognizedRoots && document.Root.Name != schema.RootElementName) return [];
@@ -311,6 +363,7 @@ public sealed class DocumentAnalyzer(
                     }
                 }
             }
+
             return GetAttributeNameCompletions(element, offset);
         }
 
@@ -325,8 +378,10 @@ public sealed class DocumentAnalyzer(
             var hasLeadingLt = offset > 0 && content[offset - 1] == '<';
             if (type.Kind == SchemaTypeKind.Bool && !hasLeadingLt) return BoolCompletions;
             if (type.Kind == SchemaTypeKind.Enum && type.EnumValues.Count > 0 && !hasLeadingLt) {
-                return type.EnumValues.Select(v => new CompletionCandidate(v, CompletionKind.EnumMember, type.Name, null)).ToArray();
+                return type.EnumValues
+                    .Select(v => new CompletionCandidate(v, CompletionKind.EnumMember, type.Name, null)).ToArray();
             }
+
             if (type.Kind == SchemaTypeKind.DefRef && !hasLeadingLt) return GetDefRefValueCompletions(type);
             if (type.Kind is SchemaTypeKind.Object or SchemaTypeKind.List) {
                 return GetChildTagCompletions(element, hasLeadingOpenBracket: hasLeadingLt);
@@ -340,8 +395,10 @@ public sealed class DocumentAnalyzer(
         var chain = InheritanceIndex.ResolveParentChain(defElement);
         var span = parentAttr.ValueSpan is { Length: > 0 } vs ? vs : parentAttr.FullSpan;
 
-        if (chain.HasCycle) return new HoverResult($"Circular inheritance detected involving `{chain.CycleTarget}`.", span);
-        if (chain.Ancestors.Count == 0) return new HoverResult($"Parent `{parentAttr.Value}` was not found in loaded RimWorld/Mod Defs.", span);
+        if (chain.HasCycle)
+            return new HoverResult($"Circular inheritance detected involving `{chain.CycleTarget}`.", span);
+        if (chain.Ancestors.Count == 0)
+            return new HoverResult($"Parent `{parentAttr.Value}` was not found in loaded RimWorld/Mod Defs.", span);
 
         var directParent = chain.Ancestors[0];
         var chainNames = new List<string>(chain.Ancestors.Count + 2) { GetDefDisplayLabel(defElement) };
@@ -357,14 +414,18 @@ public sealed class DocumentAnalyzer(
     }
 
     private static string GetDefDisplayLabel(XmlElement defElement) =>
-        GetAttr(defElement, "Name")?.Value is { } name && !string.IsNullOrWhiteSpace(name) ? name
-        : defElement.HasChildren && defElement.Children.FirstOrDefault(c => c.IsOpenTagComplete && c.Name == "defName" && !string.IsNullOrWhiteSpace(c.InnerText)) is { } defNameEl
-            ? defNameEl.InnerText!
-            : defElement.Name;
+        GetAttr(defElement, "Name")?.Value is { } name && !string.IsNullOrWhiteSpace(name)
+            ? name
+            : defElement.HasChildren && defElement.Children.FirstOrDefault(c =>
+                c.IsOpenTagComplete && c.Name == "defName" && !string.IsNullOrWhiteSpace(c.InnerText)) is { } defNameEl
+                ? defNameEl.InnerText!
+                : defElement.Name;
 
     private static bool IsInsideOpenTagAttributes(XmlElement element, int offset) {
         if (string.IsNullOrEmpty(element.Name) || offset <= element.NameSpan.End) return false;
-        var openEnd = element.IsOpenTagComplete ? element.OpenTagSpan.End - (element.IsSelfClosing ? 2 : 1) : element.OpenTagSpan.End;
+        var openEnd = element.IsOpenTagComplete
+            ? element.OpenTagSpan.End - (element.IsSelfClosing ? 2 : 1)
+            : element.OpenTagSpan.End;
         return offset <= openEnd;
     }
 
@@ -372,19 +433,22 @@ public sealed class DocumentAnalyzer(
         if (attr.Name.Equals("ParentName", StringComparison.OrdinalIgnoreCase) && IsTopLevelDef(element)) {
             return GetParentNameCompletions(element);
         }
+
         if (attr.Name.Equals("Class", StringComparison.OrdinalIgnoreCase)) return GetClassAttributeCompletions(element);
         if (attr.Name.Equals("Abstract", StringComparison.OrdinalIgnoreCase) ||
             attr.Name.Equals("Inherit", StringComparison.OrdinalIgnoreCase) ||
             attr.Name.Equals("IsNull", StringComparison.OrdinalIgnoreCase)) {
             return BoolAttrCompletions;
         }
+
         return [];
     }
 
     private IReadOnlyList<CompletionCandidate> GetAttributeNameCompletions(XmlElement element, int offset) {
         if (element.Parent is null) return [];
         var existing = element.HasAttributes
-            ? element.Attributes.Where(a => !a.NameSpan.ContainsInclusive(offset)).Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ? element.Attributes.Where(a => !a.NameSpan.ContainsInclusive(offset)).Select(a => a.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase)
             : null;
         var candidates = IsTopLevelDef(element) ? TopLevelAttrs : ChildAttrs;
 
@@ -393,13 +457,17 @@ public sealed class DocumentAnalyzer(
             .Where(x => existing is null || !existing.Contains(x.c.Name))
             .Select(x => new CompletionCandidate(
                 x.c.Name, CompletionKind.Property, x.c.Detail, x.c.Doc,
-                InsertText: x.c.Snippet, IsSnippet: true, SortText: $"{x.i:D2}_{x.c.Name}", TriggerSuggest: x.c.TriggerSuggest))
+                InsertText: x.c.Snippet, IsSnippet: true, SortText: $"{x.i:D2}_{x.c.Name}",
+                TriggerSuggest: x.c.TriggerSuggest))
             .ToArray();
     }
 
     private IReadOnlyList<CompletionCandidate> GetDefRefValueCompletions(SchemaType defRefType) {
         var ver = InheritanceIndex.DefVersion;
-        if (_cachedDefVersion != ver) { _defRefCompletionsCache.Clear(); _cachedDefVersion = ver; }
+        if (_cachedDefVersion != ver) {
+            _defRefCompletionsCache.Clear();
+            _cachedDefVersion = ver;
+        }
 
         if (_defRefCompletionsCache.TryGetValue(defRefType.FullName, out var cached)) return cached;
 
@@ -410,7 +478,9 @@ public sealed class DocumentAnalyzer(
                 d.DefName,
                 CompletionKind.Reference,
                 $"[{d.SourceLabel}] {d.DefTagName}",
-                d.Label is not null ? $"{d.Label}\n\nDefined in {d.SourceLabel} (`{d.FileName}`)" : $"Defined in {d.SourceLabel} (`{d.FileName}`)",
+                d.Label is not null
+                    ? $"{d.Label}\n\nDefined in {d.SourceLabel} (`{d.FileName}`)"
+                    : $"Defined in {d.SourceLabel} (`{d.FileName}`)",
                 InsertText: d.DefName,
                 SortText: (d.IsFromMod ? "0_" : "1_") + d.DefName))
             .ToArray();
@@ -435,7 +505,10 @@ public sealed class DocumentAnalyzer(
 
     private IReadOnlyList<CompletionCandidate> GetParentNameCompletions(XmlElement defElement) {
         var ver = InheritanceIndex.NamedDefVersion;
-        if (_cachedNamedDefVersion != ver) { _parentNameCompletionsCache.Clear(); _cachedNamedDefVersion = ver; }
+        if (_cachedNamedDefVersion != ver) {
+            _parentNameCompletionsCache.Clear();
+            _cachedNamedDefVersion = ver;
+        }
 
         if (!_parentNameCompletionsCache.TryGetValue(defElement.Name, out var allItems)) {
             var compatible = GetCompatibleDefTagNames(defElement.Name);
@@ -466,15 +539,19 @@ public sealed class DocumentAnalyzer(
         var prefix = hasLeadingOpenBracket ? "" : "<";
 
         if (parentType.Kind == SchemaTypeKind.List && parentType.ItemType is { } itemType) {
-            return [new(parentType.ItemElementName, CompletionKind.Field, itemType.Name, $"List item of type `{itemType.Name}`.",
-                InsertText: BuildTagSnippet(prefix, parentType.ItemElementName, itemType.Kind), IsSnippet: true,
-                TriggerSuggest: TriggersValueSuggest(itemType.Kind))];
+            return [
+                new(parentType.ItemElementName, CompletionKind.Field, itemType.Name,
+                    $"List item of type `{itemType.Name}`.",
+                    InsertText: BuildTagSnippet(prefix, parentType.ItemElementName, itemType.Kind), IsSnippet: true,
+                    TriggerSuggest: TriggersValueSuggest(itemType.Kind))
+            ];
         }
 
         if (parentType.Kind != SchemaTypeKind.Object) return [];
 
         var existingNames = !parentType.AllowRepeatableChildren && parent.HasChildren
-            ? parent.Children.Where(c => c.IsOpenTagComplete && !string.IsNullOrEmpty(c.Name)).Select(c => c.Name).ToHashSet(StringComparer.Ordinal)
+            ? parent.Children.Where(c => c.IsOpenTagComplete && !string.IsNullOrEmpty(c.Name)).Select(c => c.Name)
+                .ToHashSet(StringComparer.Ordinal)
             : null;
         var isRootDefs = parent.Parent is null && parent.Name == schema.RootElementName;
 
@@ -532,10 +609,12 @@ public sealed class DocumentAnalyzer(
                 cur = schema.ResolveType(cur)?.BaseTypeName;
             }
         }
+
         return _compatibleDefTagsCache[defTagName] = compatible;
     }
 
-    private (SchemaType Type, SchemaField? Field, bool IsAlias)? ResolveElementSchema(XmlElement target, bool applyTargetClassOverride = true) {
+    private (SchemaType Type, SchemaField? Field, bool IsAlias)? ResolveElementSchema(XmlElement target,
+        bool applyTargetClassOverride = true) {
         var chain = GetAncestorChain(target);
         if (chain.Count == 0 || chain[^1].Name != schema.RootElementName) return null;
 
@@ -551,7 +630,8 @@ public sealed class DocumentAnalyzer(
                 currentField = field;
                 currentIsAlias = isAlias;
                 currentType = applyClass ? ApplyClassOverride(next, field.Type) : field.Type;
-            } else if (currentType.Kind == SchemaTypeKind.List && currentType.ItemType is not null && next.Name == currentType.ItemElementName) {
+            } else if (currentType.Kind == SchemaTypeKind.List && currentType.ItemType is not null &&
+                       next.Name == currentType.ItemElementName) {
                 currentField = null;
                 currentIsAlias = false;
                 currentType = applyClass ? ApplyClassOverride(next, currentType.ItemType) : currentType.ItemType;
@@ -584,7 +664,8 @@ public sealed class DocumentAnalyzer(
         }
     }
 
-    private void ValidateElement(XmlElement element, SchemaType declaredType, SchemaField? field, ref ValidationState state) {
+    private void ValidateElement(XmlElement element, SchemaType declaredType, SchemaField? field,
+        ref ValidationState state) {
         if (!element.IsOpenTagComplete) return;
 
         var effectiveType = declaredType;
@@ -596,6 +677,7 @@ public sealed class DocumentAnalyzer(
                     $"Could not resolve Class='{classAttr.Value}' in loaded assemblies."));
                 return;
             }
+
             effectiveType = resolved;
         }
 
@@ -620,10 +702,12 @@ public sealed class DocumentAnalyzer(
                     $"Unknown element '<{child.Name}>' in '{type.Name}'."));
                 continue;
             }
+
             if (seen is not null && !seen.Add(childField.Name)) {
                 state.Diagnostics.Add(new AnalysisDiagnostic("PAP012", DiagnosticSeverity.Warning, child.NameSpan,
                     $"Duplicate field '<{child.Name}>' in '{type.Name}'."));
             }
+
             ValidateChildInPath(child, childField.Type, childField, ref state);
         }
     }
@@ -637,11 +721,13 @@ public sealed class DocumentAnalyzer(
                     $"Expected '<{type.ItemElementName}>' inside list '{element.Name}', found '<{child.Name}>'."));
                 continue;
             }
+
             ValidateChildInPath(child, type.ItemType, field: null, ref state);
         }
     }
 
-    private void ValidateChildInPath(XmlElement child, SchemaType childType, SchemaField? field, ref ValidationState state) {
+    private void ValidateChildInPath(XmlElement child, SchemaType childType, SchemaField? field,
+        ref ValidationState state) {
         var isLi = child.Name == "li";
         var inheritFalse = DefInheritanceIndex.HasInheritFalse(child);
         state.PathSegments.Add(child.Name);
@@ -655,7 +741,8 @@ public sealed class DocumentAnalyzer(
         state.PathSegments.RemoveAt(state.PathSegments.Count - 1);
     }
 
-    private void ValidateScalarElement(XmlElement element, SchemaType type, SchemaField? field, ref ValidationState state) {
+    private void ValidateScalarElement(XmlElement element, SchemaType type, SchemaField? field,
+        ref ValidationState state) {
         if (element.HasChildren) {
             // [Flags] enums in RimWorld can be specified as `<li>FlagA</li>` child lists
             if (type is { Kind: SchemaTypeKind.Enum, IsFlagsEnum: true }) {
@@ -666,9 +753,11 @@ public sealed class DocumentAnalyzer(
                             $"Expected '<li>' inside flags enum '{element.Name}', found '<{child.Name}>'."));
                     } else if (!IsValidEnumToken(type, child.InnerText ?? "")) {
                         state.Diagnostics.Add(new AnalysisDiagnostic("PAP015", DiagnosticSeverity.Error,
-                            child.InnerTextSpan ?? child.NameSpan, $"Invalid {type.Name} value '{child.InnerText ?? ""}'."));
+                            child.InnerTextSpan ?? child.NameSpan,
+                            $"Invalid {type.Name} value '{child.InnerText ?? ""}'."));
                     }
                 }
+
                 return;
             }
 
@@ -678,6 +767,7 @@ public sealed class DocumentAnalyzer(
                         $"Scalar field '<{element.Name}>' ({type.Name}) cannot contain child element '<{child.Name}>'."));
                 }
             }
+
             return;
         }
 
@@ -694,7 +784,8 @@ public sealed class DocumentAnalyzer(
 
         if (!isValid) {
             state.Diagnostics.Add(new AnalysisDiagnostic("PAP015", DiagnosticSeverity.Error,
-                element.InnerTextSpan ?? element.NameSpan, $"Invalid {type.Name} value '{value}' for '<{element.Name}>'."));
+                element.InnerTextSpan ?? element.NameSpan,
+                $"Invalid {type.Name} value '{value}' for '<{element.Name}>'."));
             return;
         }
 
@@ -716,6 +807,7 @@ public sealed class DocumentAnalyzer(
                     TargetElementName = element.Name
                 });
             }
+
             return;
         }
 
@@ -740,7 +832,8 @@ public sealed class DocumentAnalyzer(
             return null;
         }
 
-        var cutOff = DefInheritanceIndex.HasInheritFalse(defElement) || objectPath.Any(DefInheritanceIndex.HasInheritFalse);
+        var cutOff = DefInheritanceIndex.HasInheritFalse(defElement) ||
+                     objectPath.Any(DefInheritanceIndex.HasInheritFalse);
         return InheritanceIndex.ResolveInheritedScalarValue(
             InheritanceIndex.ResolveParentChain(defElement), cutOff, objectPath.Select(e => e.Name).ToArray(), out _);
     }
@@ -751,7 +844,8 @@ public sealed class DocumentAnalyzer(
     private bool IsDefNameElement(XmlElement element) =>
         element.Name == "defName" && element.Parent is not null && IsTopLevelDef(element.Parent);
 
-    private bool TryGetDefAndObjectPath(XmlElement element, out XmlElement defElement, out List<XmlElement> objectPath, out bool insideList) {
+    private bool TryGetDefAndObjectPath(XmlElement element, out XmlElement defElement, out List<XmlElement> objectPath,
+        out bool insideList) {
         objectPath = [];
         insideList = false;
         defElement = null!;
@@ -763,6 +857,7 @@ public sealed class DocumentAnalyzer(
             if (chain[i].Name == "li") insideList = true;
             objectPath.Add(chain[i]);
         }
+
         return true;
     }
 
@@ -772,7 +867,8 @@ public sealed class DocumentAnalyzer(
         return chain;
     }
 
-    private static List<DefinitionResult> BuildReferenceList(DefinitionResult? declaration, IEnumerable<DefinitionResult> references) {
+    private static List<DefinitionResult> BuildReferenceList(DefinitionResult? declaration,
+        IEnumerable<DefinitionResult> references) {
         var results = new List<DefinitionResult>();
         if (declaration is not null) results.Add(declaration);
         results.AddRange(references
@@ -792,11 +888,13 @@ public sealed class DocumentAnalyzer(
                 merged.Add(span);
             }
         }
+
         return merged;
     }
 
     private static string FormatTypeDetail(string? baseTypeName, string? assemblyName) =>
-        $"{(baseTypeName is not null ? $": {baseTypeName}" : "")}{(assemblyName is not null ? $" ({assemblyName})" : "")}".Trim();
+        $"{(baseTypeName is not null ? $": {baseTypeName}" : "")}{(assemblyName is not null ? $" ({assemblyName})" : "")}"
+            .Trim();
 
     private static string BuildTagSnippet(string prefix, string tagName, SchemaTypeKind kind) =>
         kind is SchemaTypeKind.Object or SchemaTypeKind.List
@@ -809,11 +907,14 @@ public sealed class DocumentAnalyzer(
     private static XmlAttribute? GetAttr(XmlElement element, string name) => DefInheritanceIndex.GetAttr(element, name);
 
     private static XmlAttribute? GetAttrAtOffset(XmlElement element, string name, int offset) =>
-        GetAttr(element, name) is { } attr && !string.IsNullOrWhiteSpace(attr.Value) && attr.FullSpan.ContainsInclusive(offset)
-            ? attr : null;
+        GetAttr(element, name) is { } attr && !string.IsNullOrWhiteSpace(attr.Value) &&
+        attr.FullSpan.ContainsInclusive(offset)
+            ? attr
+            : null;
 
     private static bool IsScalarKind(SchemaTypeKind kind) =>
-        kind is SchemaTypeKind.String or SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.DefRef;
+        kind is SchemaTypeKind.String or SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool
+            or SchemaTypeKind.Enum or SchemaTypeKind.DefRef;
 
     private static bool IsValidEnumValue(SchemaType type, string value) {
         if (type.EnumValues.Count == 0) return true;
@@ -825,14 +926,17 @@ public sealed class DocumentAnalyzer(
     }
 
     private static bool IsValidEnumToken(SchemaType type, string token) =>
-        type.ContainsEnumValue(token) || long.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+        type.ContainsEnumValue(token) ||
+        long.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
 
     private static bool ValuesEqual(SchemaTypeKind kind, string actual, string expected) => kind switch {
         SchemaTypeKind.String or SchemaTypeKind.DefRef => string.Equals(actual, expected, StringComparison.Ordinal),
         SchemaTypeKind.Int => long.TryParse(actual, NumberStyles.Integer, CultureInfo.InvariantCulture, out var a) &&
-                              long.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var b) && a == b,
+                              long.TryParse(expected, NumberStyles.Integer, CultureInfo.InvariantCulture, out var b) &&
+                              a == b,
         SchemaTypeKind.Float => double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var fa) &&
-                                double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var fb) && Math.Abs(fa - fb) < 1e-6,
+                                double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture,
+                                    out var fb) && Math.Abs(fa - fb) < 1e-6,
         SchemaTypeKind.Bool => bool.TryParse(actual, out var ba) && bool.TryParse(expected, out var bb) && ba == bb,
         SchemaTypeKind.Enum => string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase),
         _ => false

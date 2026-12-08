@@ -31,7 +31,11 @@ public static class XmlParser {
         scanner.ScanDefs(onNamedDef, onDef);
     }
 
-    private enum TagClose { Incomplete, Open, SelfClosing }
+    private enum TagClose {
+        Incomplete,
+        Open,
+        SelfClosing
+    }
 
     private ref struct Scanner(string text, Dictionary<string, string> intern) {
         private readonly string _text = text;
@@ -48,13 +52,15 @@ public static class XmlParser {
             while (_pos < _span.Length) {
                 var rel = _span[_pos..].IndexOf('<');
                 if (rel < 0) {
-                    if (openStack.Count > 0) RecordInnerText(openStack[^1], _pos, _span.Length, captureRange: false, out _);
+                    if (openStack.Count > 0)
+                        RecordInnerText(openStack[^1], _pos, _span.Length, captureRange: false, out _);
                     _pos = _span.Length;
                     break;
                 }
 
                 if (rel > 0) {
-                    if (openStack.Count > 0) RecordInnerText(openStack[^1], _pos, _pos + rel, captureRange: false, out _);
+                    if (openStack.Count > 0)
+                        RecordInnerText(openStack[^1], _pos, _pos + rel, captureRange: false, out _);
                     _pos += rel;
                 }
 
@@ -88,7 +94,8 @@ public static class XmlParser {
             else doc.Roots.Add(element);
 
             TagClose close;
-            while (TryReadNextAttr(out var attrStart, out var attrNameEnd, out var hasVal, out var valStart, out var valEnd, out close)) {
+            while (TryReadNextAttr(out var attrStart, out var attrNameEnd, out var hasVal, out var valStart,
+                       out var valEnd, out close)) {
                 var attrValue = hasVal && valEnd > valStart ? _text[valStart..valEnd] : "";
                 TextSpan? valueSpan = hasVal ? new TextSpan(valStart, valEnd) : null;
                 element.Attributes.Add(new XmlAttribute(
@@ -149,13 +156,17 @@ public static class XmlParser {
             Action<string, string, string?, TextRange> onDef) {
             while (AdvanceToNextLt()) {
                 if (TrySkipNonElementTag(null)) continue;
-                if (_pos + 1 < _span.Length && _span[_pos + 1] == '/') { SkipUntilGt(); continue; }
+                if (_pos + 1 < _span.Length && _span[_pos + 1] == '/') {
+                    SkipUntilGt();
+                    continue;
+                }
 
                 _pos++; // skip '<'
                 var rootName = ReadName();
                 if (rootName.SequenceEqual("Defs") && !SkipOpenTagRemainder()) {
                     ScanDefsChildren(onNamedDef, onDef);
                 }
+
                 return;
             }
         }
@@ -183,20 +194,27 @@ public static class XmlParser {
             Action<string, string, string?, TextRange> onDef) {
             _pos++; // skip '<'
             var tagSpan = ReadName();
-            if (tagSpan.IsEmpty) { SkipUntilGt(); return; }
+            if (tagSpan.IsEmpty) {
+                SkipUntilGt();
+                return;
+            }
 
             string? nameAttr = null, parentAttr = null;
             TextRange nameRange = default;
             bool isAbstract = false, inheritFalse = false, isNullTrue = false;
 
             TagClose close;
-            while (TryReadNextAttr(out var attrStart, out var attrEnd, out var hasVal, out var vs, out var ve, out close)) {
+            while (TryReadNextAttr(out var attrStart, out var attrEnd, out var hasVal, out var vs, out var ve,
+                       out close)) {
                 if (!hasVal) continue;
                 var attrName = _span[attrStart..attrEnd];
                 var val = _span[vs..ve];
 
                 if (attrName.Equals("Name", StringComparison.OrdinalIgnoreCase)) {
-                    if (!val.IsWhiteSpace()) { nameAttr = _text[vs..ve]; nameRange = GetRange(vs, ve); }
+                    if (!val.IsWhiteSpace()) {
+                        nameAttr = _text[vs..ve];
+                        nameRange = GetRange(vs, ve);
+                    }
                 } else if (attrName.Equals("ParentName", StringComparison.OrdinalIgnoreCase)) {
                     if (!val.IsWhiteSpace()) parentAttr = _text[vs..ve];
                 } else if (attrName.Equals("Abstract", StringComparison.OrdinalIgnoreCase)) {
@@ -215,30 +233,38 @@ public static class XmlParser {
             if (nameAttr is not null) {
                 var defElem = CreateMinimalElement(defTagName, parent: null, selfClosing);
                 defElem.Attributes.Add(new XmlAttribute("Name", default, nameAttr, default, default));
-                if (parentAttr is not null) defElem.Attributes.Add(new XmlAttribute("ParentName", default, parentAttr, default, default));
-                if (inheritFalse) defElem.Attributes.Add(new XmlAttribute("Inherit", default, "False", default, default));
+                if (parentAttr is not null)
+                    defElem.Attributes.Add(new XmlAttribute("ParentName", default, parentAttr, default, default));
+                if (inheritFalse)
+                    defElem.Attributes.Add(new XmlAttribute("Inherit", default, "False", default, default));
                 if (isNullTrue) defElem.Attributes.Add(new XmlAttribute("IsNull", default, "True", default, default));
 
                 string? defName = null, label = null;
                 TextRange defNameRange = default;
-                if (!selfClosing) ParseNamedDefChildren(defElem, tagSpan, !isAbstract, ref defName, ref defNameRange, ref label);
+                if (!selfClosing)
+                    ParseNamedDefChildren(defElem, tagSpan, !isAbstract, ref defName, ref defNameRange, ref label);
 
                 onNamedDef(nameAttr, parentAttr, defTagName, isAbstract, nameRange, defElem);
                 if (!isAbstract && !string.IsNullOrWhiteSpace(defName)) {
                     onDef(defName, defTagName, string.IsNullOrWhiteSpace(label) ? null : label, defNameRange);
                 }
+
                 return;
             }
 
             if (selfClosing) return;
-            if (isAbstract) { SkipSubtree(); return; }
+            if (isAbstract) {
+                SkipSubtree();
+                return;
+            }
 
             // Fast path (~94% of vanilla Defs): zero XmlElement allocations, read only <defName> and <label>
             string? concreteDefName = null, concreteLabel = null;
             TextRange concreteRange = default;
             ScanUnnamedConcreteDef(tagSpan, ref concreteDefName, ref concreteRange, ref concreteLabel);
             if (!string.IsNullOrWhiteSpace(concreteDefName)) {
-                onDef(concreteDefName, defTagName, string.IsNullOrWhiteSpace(concreteLabel) ? null : concreteLabel, concreteRange);
+                onDef(concreteDefName, defTagName, string.IsNullOrWhiteSpace(concreteLabel) ? null : concreteLabel,
+                    concreteRange);
             }
         }
 
@@ -276,10 +302,15 @@ public static class XmlParser {
 
             while (_pos < _span.Length) {
                 var lt = _span[_pos..].IndexOf('<');
-                if (lt < 0) { _pos = _span.Length; return; }
+                if (lt < 0) {
+                    _pos = _span.Length;
+                    return;
+                }
+
                 if (lt > 0) {
                     var capture = captureDefInfo && stack.Count == 2 && defName is null && stack[^1].Name == "defName";
-                    if (RecordInnerText(stack[^1], _pos, _pos + lt, capture, out var range) && capture) defNameRange = range;
+                    if (RecordInnerText(stack[^1], _pos, _pos + lt, capture, out var range) && capture)
+                        defNameRange = range;
                     _pos += lt;
                 }
 
@@ -318,13 +349,16 @@ public static class XmlParser {
                 var childElem = CreateMinimalElement(childName, stack[^1], selfClosing: false);
 
                 TagClose close;
-                while (TryReadNextAttr(out var attrStart, out var attrEnd, out var hasVal, out var vs, out var ve, out close)) {
+                while (TryReadNextAttr(out var attrStart, out var attrEnd, out var hasVal, out var vs, out var ve,
+                           out close)) {
                     if (!hasVal) continue;
                     var attrName = _span[attrStart..attrEnd];
                     if (attrName.Equals("Inherit", StringComparison.OrdinalIgnoreCase)) {
-                        childElem.Attributes.Add(new XmlAttribute("Inherit", default, InternSpan(_span[vs..ve]), default, default));
+                        childElem.Attributes.Add(new XmlAttribute("Inherit", default, InternSpan(_span[vs..ve]),
+                            default, default));
                     } else if (attrName.Equals("IsNull", StringComparison.OrdinalIgnoreCase)) {
-                        childElem.Attributes.Add(new XmlAttribute("IsNull", default, InternSpan(_span[vs..ve]), default, default));
+                        childElem.Attributes.Add(new XmlAttribute("IsNull", default, InternSpan(_span[vs..ve]), default,
+                            default));
                     }
                 }
 
@@ -341,7 +375,10 @@ public static class XmlParser {
 
             while (_pos < _span.Length) {
                 var lt = _span[_pos..].IndexOf('<');
-                if (lt < 0) { _pos = _span.Length; return result; }
+                if (lt < 0) {
+                    _pos = _span.Length;
+                    return result;
+                }
 
                 if (depth == 1 && lt > 0) {
                     var (ts, te) = TrimBounds(_pos, _pos + lt);
@@ -355,6 +392,7 @@ public static class XmlParser {
                         }
                     }
                 }
+
                 _pos += lt;
 
                 if (TrySkipNonElementTag(null)) continue;
@@ -400,14 +438,27 @@ public static class XmlParser {
                 SkipWhitespace();
                 if (_pos >= _span.Length) return false;
                 var ch = _span[_pos];
-                if (ch == '>') { _pos++; close = TagClose.Open; return false; }
-                if (ch == '/' && _pos + 1 < _span.Length && _span[_pos + 1] == '>') { _pos += 2; close = TagClose.SelfClosing; return false; }
+                if (ch == '>') {
+                    _pos++;
+                    close = TagClose.Open;
+                    return false;
+                }
+
+                if (ch == '/' && _pos + 1 < _span.Length && _span[_pos + 1] == '>') {
+                    _pos += 2;
+                    close = TagClose.SelfClosing;
+                    return false;
+                }
+
                 if (ch == '<') return false;
 
                 nameStart = _pos;
                 var attrName = ReadName();
                 nameEnd = _pos;
-                if (attrName.IsEmpty) { _pos++; continue; }
+                if (attrName.IsEmpty) {
+                    _pos++;
+                    continue;
+                }
 
                 SkipWhitespace();
                 if (_pos < _span.Length && _span[_pos] == '=') {
@@ -416,12 +467,14 @@ public static class XmlParser {
                     if (_pos < _span.Length && _span[_pos] is '"' or '\'') {
                         var quote = _span[_pos++];
                         valStart = _pos;
-                        while (_pos < _span.Length && _span[_pos] != quote && _span[_pos] != '\n' && _span[_pos] != '<') _pos++;
+                        while (_pos < _span.Length && _span[_pos] != quote && _span[_pos] != '\n' &&
+                               _span[_pos] != '<') _pos++;
                         valEnd = _pos;
                         hasVal = true;
                         if (_pos < _span.Length && _span[_pos] == quote) _pos++;
                     }
                 }
+
                 return true;
             }
 
@@ -437,38 +490,58 @@ public static class XmlParser {
                     _pos = rel < 0 ? _span.Length : _pos + 4 + rel + 3;
                     return true;
                 }
+
                 if (_pos + 9 <= _span.Length && _span.Slice(_pos, 9).SequenceEqual("<![CDATA[")) {
                     var start = _pos + 9;
                     var rel = _span[start..].IndexOf("]]>", StringComparison.Ordinal);
-                    if (rel < 0) { _pos = _span.Length; return true; }
-                    if (cdataTarget is not null) RecordInnerText(cdataTarget, start, start + rel, captureRange: false, out _);
+                    if (rel < 0) {
+                        _pos = _span.Length;
+                        return true;
+                    }
+
+                    if (cdataTarget is not null)
+                        RecordInnerText(cdataTarget, start, start + rel, captureRange: false, out _);
                     _pos = start + rel + 3;
                     return true;
                 }
+
                 return false;
             }
+
             if (next == '?') {
                 var rel = _span[(_pos + 2)..].IndexOf("?>", StringComparison.Ordinal);
                 _pos = rel < 0 ? _span.Length : _pos + 2 + rel + 2;
                 return true;
             }
+
             return false;
         }
 
         private bool SkipOpenTagRemainder() {
             while (_pos < _span.Length) {
                 var ch = _span[_pos];
-                if (ch == '>') { _pos++; return false; }
-                if (ch == '/' && _pos + 1 < _span.Length && _span[_pos + 1] == '>') { _pos += 2; return true; }
+                if (ch == '>') {
+                    _pos++;
+                    return false;
+                }
+
+                if (ch == '/' && _pos + 1 < _span.Length && _span[_pos + 1] == '>') {
+                    _pos += 2;
+                    return true;
+                }
+
                 if (ch is '"' or '\'') {
                     _pos++;
-                    while (_pos < _span.Length && _span[_pos] != ch && _span[_pos] != '\n' && _span[_pos] != '<') _pos++;
+                    while (_pos < _span.Length && _span[_pos] != ch && _span[_pos] != '\n' &&
+                           _span[_pos] != '<') _pos++;
                     if (_pos < _span.Length && _span[_pos] == ch) _pos++;
                     continue;
                 }
+
                 if (ch == '<') return false;
                 _pos++;
             }
+
             return false;
         }
 
@@ -479,7 +552,11 @@ public static class XmlParser {
 
         private bool AdvanceToNextLt() {
             var rel = _span[_pos..].IndexOf('<');
-            if (rel < 0) { _pos = _span.Length; return false; }
+            if (rel < 0) {
+                _pos = _span.Length;
+                return false;
+            }
+
             _pos += rel;
             return true;
         }
@@ -488,6 +565,7 @@ public static class XmlParser {
             for (var i = stack.Count - 1; i >= 0; i--) {
                 if (stack[i].Name.AsSpan().SequenceEqual(closeName)) return i;
             }
+
             return -1;
         }
 
@@ -520,12 +598,17 @@ public static class XmlParser {
         private TextPosition GetPosition(int offset) {
             while (_trackedPos < offset) {
                 var rel = _span[_trackedPos..offset].IndexOfAny(SourceText.NewLineChars);
-                if (rel < 0) { _trackedPos = offset; break; }
+                if (rel < 0) {
+                    _trackedPos = offset;
+                    break;
+                }
+
                 _trackedPos += rel;
                 if (_span[_trackedPos++] == '\r' && _trackedPos < offset && _span[_trackedPos] == '\n') _trackedPos++;
                 _line++;
                 _lineStart = _trackedPos;
             }
+
             return new TextPosition(_line, offset - _lineStart);
         }
 

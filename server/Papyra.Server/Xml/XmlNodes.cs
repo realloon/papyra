@@ -47,6 +47,7 @@ public sealed class XmlDocument {
             var match = FindElementRecursive(root, offset);
             if (match is not null) return match;
         }
+
         return null;
     }
 
@@ -69,6 +70,7 @@ public sealed class XmlDocument {
         if (candidate > 0 && children[candidate - 1].FullSpan.ContainsInclusive(offset)) {
             return FindElementRecursive(children[candidate - 1], offset);
         }
+
         if (candidate >= 0 && children[candidate].FullSpan.ContainsInclusive(offset)) {
             return FindElementRecursive(children[candidate], offset);
         }

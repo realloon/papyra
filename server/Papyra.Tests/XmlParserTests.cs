@@ -7,15 +7,15 @@ public sealed class XmlParserTests {
     [Fact]
     public void ParsesValidDocumentWithAttributesAndComments() {
         const string xml = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <!-- sample comment -->
-            <Defs>
-              <ThingDef Name="BaseItem" Abstract="True">
-                <defName>Item_Test</defName>
-                <stackLimit>75</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                           <?xml version="1.0" encoding="utf-8"?>
+                           <!-- sample comment -->
+                           <Defs>
+                             <ThingDef Name="BaseItem" Abstract="True">
+                               <defName>Item_Test</defName>
+                               <stackLimit>75</stackLimit>
+                             </ThingDef>
+                           </Defs>
+                           """;
 
         var doc = XmlParser.Parse(xml);
 
@@ -33,12 +33,12 @@ public sealed class XmlParserTests {
     [Fact]
     public void RecoversFromIncompleteTagWhileTyping() {
         const string xml = """
-            <Defs>
-              <ThingDef>
-                <st
-              </ThingDef>
-            </Defs>
-            """;
+                           <Defs>
+                             <ThingDef>
+                               <st
+                             </ThingDef>
+                           </Defs>
+                           """;
 
         var doc = XmlParser.Parse(xml);
 
@@ -54,12 +54,12 @@ public sealed class XmlParserTests {
     [Fact]
     public void RecoversUnclosedChildWhenParentCloses() {
         const string xml = """
-            <Defs>
-              <ThingDef>
-                <label>Oops
-              </ThingDef>
-            </Defs>
-            """;
+                           <Defs>
+                             <ThingDef>
+                               <label>Oops
+                             </ThingDef>
+                           </Defs>
+                           """;
 
         var doc = XmlParser.Parse(xml);
 

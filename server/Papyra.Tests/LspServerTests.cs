@@ -183,9 +183,11 @@ public sealed class LspServerTests {
         var inheritance = new DefInheritanceIndex();
         inheritance.UpdateDocument(
             "file:///mod/Defs/Base.xml",
-            XmlParser.Parse("<Defs><ThingDef Name=\"ModBase\" Abstract=\"True\"><stackLimit>10</stackLimit></ThingDef></Defs>"));
+            XmlParser.Parse(
+                "<Defs><ThingDef Name=\"ModBase\" Abstract=\"True\"><stackLimit>10</stackLimit></ThingDef></Defs>"));
 
-        const string childXml = "<Defs><ThingDef ParentName=\"ModBase\"><stackLimit>10</stackLimit><newModField>42</newModField></ThingDef></Defs>";
+        const string childXml =
+            "<Defs><ThingDef ParentName=\"ModBase\"><stackLimit>10</stackLimit><newModField>42</newModField></ThingDef></Defs>";
 
         WriteFrame(inputStream, new {
             jsonrpc = "2.0",
@@ -198,7 +200,8 @@ public sealed class LspServerTests {
             jsonrpc = "2.0",
             method = "textDocument/didOpen",
             @params = new {
-                textDocument = new { uri = "file:///mod/Defs/Child.xml", languageId = "xml", version = 1, text = childXml }
+                textDocument = new
+                    { uri = "file:///mod/Defs/Child.xml", languageId = "xml", version = 1, text = childXml }
             }
         });
         WriteFrame(inputStream, new {

@@ -10,29 +10,29 @@ public sealed class InheritanceTests {
     private static (DocumentAnalyzer Analyzer, DefInheritanceIndex Index) CreateSetup() {
         var index = new DefInheritanceIndex();
         const string baseXml = """
-            <Defs>
-              <ThingDef Name="BaseItem" Abstract="True">
-                <stackLimit>10</stackLimit>
-                <useHitPoints>false</useHitPoints>
-                <graphicData>
-                  <texPath>Base/Item</texPath>
-                  <drawSize>0.7</drawSize>
-                </graphicData>
-              </ThingDef>
-              <ThingDef Name="BaseSpecial" ParentName="BaseItem" Abstract="True">
-                <stackLimit>25</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                               <Defs>
+                                 <ThingDef Name="BaseItem" Abstract="True">
+                                   <stackLimit>10</stackLimit>
+                                   <useHitPoints>false</useHitPoints>
+                                   <graphicData>
+                                     <texPath>Base/Item</texPath>
+                                     <drawSize>0.7</drawSize>
+                                   </graphicData>
+                                 </ThingDef>
+                                 <ThingDef Name="BaseSpecial" ParentName="BaseItem" Abstract="True">
+                                   <stackLimit>25</stackLimit>
+                                 </ThingDef>
+                               </Defs>
+                               """;
         index.UpdateDocument("file:///base.xml", XmlParser.Parse(baseXml), isFromMod: true, sourceLabel: "Mod");
 
         const string vanillaXml = """
-            <Defs>
-              <ThingDef Name="VanillaBase" Abstract="True">
-                <stackLimit>75</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                                  <Defs>
+                                    <ThingDef Name="VanillaBase" Abstract="True">
+                                      <stackLimit>75</stackLimit>
+                                    </ThingDef>
+                                  </Defs>
+                                  """;
         index.UpdateDocument("file:///core.xml", XmlParser.Parse(vanillaXml), isFromMod: false, sourceLabel: "Core");
 
         var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: index);
@@ -44,26 +44,28 @@ public sealed class InheritanceTests {
         var (analyzer, _) = CreateSetup();
 
         const string childXml = """
-            <Defs>
-              <ThingDef ParentName="BaseSpecial">
-                <defName>My_Item</defName>
-                <stackLimit>25</stackLimit>
-                <useHitPoints>true</useHitPoints>
-                <graphicData>
-                  <drawSize>0.7</drawSize>
-                </graphicData>
-              </ThingDef>
-            </Defs>
-            """;
+                                <Defs>
+                                  <ThingDef ParentName="BaseSpecial">
+                                    <defName>My_Item</defName>
+                                    <stackLimit>25</stackLimit>
+                                    <useHitPoints>true</useHitPoints>
+                                    <graphicData>
+                                      <drawSize>0.7</drawSize>
+                                    </graphicData>
+                                  </ThingDef>
+                                </Defs>
+                                """;
 
         var doc = XmlParser.Parse(childXml);
         var diagnostics = analyzer.Diagnose(doc);
 
         // stackLimit=25 inherited from BaseSpecial -> PAP021
-        Assert.Contains(diagnostics, d => d.Code == "PAP021" && d.Message.Contains("stackLimit") && d.Message.Contains("BaseSpecial"));
+        Assert.Contains(diagnostics,
+            d => d.Code == "PAP021" && d.Message.Contains("stackLimit") && d.Message.Contains("BaseSpecial"));
 
         // graphicData/drawSize=0.7 inherited from BaseItem -> PAP021
-        Assert.Contains(diagnostics, d => d.Code == "PAP021" && d.Message.Contains("drawSize") && d.Message.Contains("BaseItem"));
+        Assert.Contains(diagnostics,
+            d => d.Code == "PAP021" && d.Message.Contains("drawSize") && d.Message.Contains("BaseItem"));
 
         // useHitPoints=true overrides BaseItem's false (even though true is C# default!) -> NO diagnostic
         Assert.DoesNotContain(diagnostics, d => d.Message.Contains("useHitPoints"));
@@ -74,21 +76,21 @@ public sealed class InheritanceTests {
         var (analyzer, _) = CreateSetup();
 
         const string childXml = """
-            <Defs>
-              <ThingDef ParentName="BaseItem">
-                <defName>My_Item</defName>
-                <graphicData Inherit="False">
-                  <drawSize>0.7</drawSize>
-                </graphicData>
-              </ThingDef>
-              <ThingDef ParentName="BaseItem">
-                <defName>My_Item_Default</defName>
-                <graphicData Inherit="False">
-                  <drawSize>1</drawSize>
-                </graphicData>
-              </ThingDef>
-            </Defs>
-            """;
+                                <Defs>
+                                  <ThingDef ParentName="BaseItem">
+                                    <defName>My_Item</defName>
+                                    <graphicData Inherit="False">
+                                      <drawSize>0.7</drawSize>
+                                    </graphicData>
+                                  </ThingDef>
+                                  <ThingDef ParentName="BaseItem">
+                                    <defName>My_Item_Default</defName>
+                                    <graphicData Inherit="False">
+                                      <drawSize>1</drawSize>
+                                    </graphicData>
+                                  </ThingDef>
+                                </Defs>
+                                """;
 
         var doc = XmlParser.Parse(childXml);
         var diagnostics = analyzer.Diagnose(doc);
@@ -105,13 +107,13 @@ public sealed class InheritanceTests {
         var (analyzer, _) = CreateSetup();
 
         const string childXml = """
-            <Defs>
-              <ThingDef ParentName="SomeThirdPartyBase">
-                <defName>My_Item</defName>
-                <stackLimit>1</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                                <Defs>
+                                  <ThingDef ParentName="SomeThirdPartyBase">
+                                    <defName>My_Item</defName>
+                                    <stackLimit>1</stackLimit>
+                                  </ThingDef>
+                                </Defs>
+                                """;
 
         var doc = XmlParser.Parse(childXml);
         var diagnostics = analyzer.Diagnose(doc);
@@ -123,11 +125,11 @@ public sealed class InheritanceTests {
         var (analyzer, index) = CreateSetup();
 
         const string cycleXml = """
-            <Defs>
-              <ThingDef Name="CycleA" ParentName="CycleB" Abstract="True" />
-              <ThingDef Name="CycleB" ParentName="CycleA" Abstract="True" />
-            </Defs>
-            """;
+                                <Defs>
+                                  <ThingDef Name="CycleA" ParentName="CycleB" Abstract="True" />
+                                  <ThingDef Name="CycleB" ParentName="CycleA" Abstract="True" />
+                                </Defs>
+                                """;
         var doc = XmlParser.Parse(cycleXml);
         index.UpdateDocument("file:///cycle.xml", doc);
 
@@ -160,13 +162,13 @@ public sealed class InheritanceTests {
         var (analyzer, _) = CreateSetup();
 
         const string xml = """
-            <Defs>
-              <ThingDef ParentName="BaseSpecial">
-                <defName>My_ConcreteItem</defName>
-                <stackLimit>25</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                           <Defs>
+                             <ThingDef ParentName="BaseSpecial">
+                               <defName>My_ConcreteItem</defName>
+                               <stackLimit>25</stackLimit>
+                             </ThingDef>
+                           </Defs>
+                           """;
         var doc = XmlParser.Parse(xml);
 
         var parentOffset = xml.IndexOf("BaseSpecial", StringComparison.Ordinal) + 3;
@@ -189,7 +191,8 @@ public sealed class InheritanceTests {
     public void ShowsInheritedValueInChildFieldCompletionAndQuickFixesRedundantInheritedField() {
         var (analyzer, _) = CreateSetup();
 
-        const string xml = "<Defs>\n  <ThingDef ParentName=\"BaseSpecial\">\n    <stackLimit>25</stackLimit>\n    <\n  </ThingDef>\n</Defs>\n";
+        const string xml =
+            "<Defs>\n  <ThingDef ParentName=\"BaseSpecial\">\n    <stackLimit>25</stackLimit>\n    <\n  </ThingDef>\n</Defs>\n";
         var doc = XmlParser.Parse(xml);
 
         var compOffset = xml.IndexOf("    <\n", StringComparison.Ordinal) + 5;
@@ -207,38 +210,40 @@ public sealed class InheritanceTests {
         var (analyzer, index) = CreateSetup();
 
         const string childXml = """
-            <Defs>
-              <ThingDef ParentName="BaseItem">
-                <defName>Child_One</defName>
-              </ThingDef>
-              <ThingDef ParentName="VanillaBase">
-                <defName>Child_Vanilla</defName>
-              </ThingDef>
-            </Defs>
-            """;
+                                <Defs>
+                                  <ThingDef ParentName="BaseItem">
+                                    <defName>Child_One</defName>
+                                  </ThingDef>
+                                  <ThingDef ParentName="VanillaBase">
+                                    <defName>Child_Vanilla</defName>
+                                  </ThingDef>
+                                </Defs>
+                                """;
         var childDoc = XmlParser.Parse(childXml);
         index.UpdateDocument("file:///children.xml", childDoc);
 
         const string baseXml = """
-            <Defs>
-              <ThingDef Name="BaseItem" Abstract="True">
-                <stackLimit>10</stackLimit>
-              </ThingDef>
-              <ThingDef Name="BaseSpecial" ParentName="BaseItem" Abstract="True">
-                <stackLimit>25</stackLimit>
-              </ThingDef>
-            </Defs>
-            """;
+                               <Defs>
+                                 <ThingDef Name="BaseItem" Abstract="True">
+                                   <stackLimit>10</stackLimit>
+                                 </ThingDef>
+                                 <ThingDef Name="BaseSpecial" ParentName="BaseItem" Abstract="True">
+                                   <stackLimit>25</stackLimit>
+                                 </ThingDef>
+                               </Defs>
+                               """;
         var baseDoc = XmlParser.Parse(baseXml);
         index.UpdateDocument("file:///base.xml", baseDoc);
 
         // Find references from Name="BaseItem" (both BaseSpecial in base.xml and Child_One in children.xml)
         var nameOffset = baseXml.IndexOf("BaseItem", StringComparison.Ordinal) + 2;
-        var refsWithDecl = analyzer.FindReferences(baseDoc, baseDoc.Source.GetPosition(nameOffset), includeDeclaration: true);
+        var refsWithDecl =
+            analyzer.FindReferences(baseDoc, baseDoc.Source.GetPosition(nameOffset), includeDeclaration: true);
         Assert.Equal(3, refsWithDecl.Count);
         Assert.Contains(refsWithDecl, r => r.Uri == "file:///children.xml");
 
-        var refsWithoutDecl = analyzer.FindReferences(baseDoc, baseDoc.Source.GetPosition(nameOffset), includeDeclaration: false);
+        var refsWithoutDecl =
+            analyzer.FindReferences(baseDoc, baseDoc.Source.GetPosition(nameOffset), includeDeclaration: false);
         Assert.Equal(2, refsWithoutDecl.Count);
 
         // GoToDefinition on Mod Name="..." returns itself so VS Code triggers Peek References
@@ -303,25 +308,27 @@ public sealed class InheritanceTests {
         try {
             File.WriteAllText(Path.Combine(fakeRimWorld, "Version.txt"), "1.7.5000 rev100");
             const string baseXml = """
-                <Defs>
-                  <ThingDef Name="BaseTest" Abstract="True">
-                    <stackLimit>50</stackLimit>
-                    <weaponTags>
-                      <li>TagA</li>
-                    </weaponTags>
-                    <graphicData>
-                      <drawSize>0.8</drawSize>
-                    </graphicData>
-                  </ThingDef>
-                  <ThingDef>
-                    <!-- 中文注释 --><defName>ConcreteTest</defName>
-                    <label>concrete label</label>
-                  </ThingDef>
-                </Defs>
-                """;
-            File.WriteAllText(Path.Combine(coreDefs, "Base.xml"), baseXml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                                   <Defs>
+                                     <ThingDef Name="BaseTest" Abstract="True">
+                                       <stackLimit>50</stackLimit>
+                                       <weaponTags>
+                                         <li>TagA</li>
+                                       </weaponTags>
+                                       <graphicData>
+                                         <drawSize>0.8</drawSize>
+                                       </graphicData>
+                                     </ThingDef>
+                                     <ThingDef>
+                                       <!-- 中文注释 --><defName>ConcreteTest</defName>
+                                       <label>concrete label</label>
+                                     </ThingDef>
+                                   </Defs>
+                                   """;
+            File.WriteAllText(Path.Combine(coreDefs, "Base.xml"), baseXml,
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
-            var env = new RimWorldEnvironment(fakeRimWorld, Path.Combine(fakeRimWorld, "Assembly-CSharp.dll"), "1.7", []);
+            var env = new RimWorldEnvironment(fakeRimWorld, Path.Combine(fakeRimWorld, "Assembly-CSharp.dll"), "1.7",
+                []);
 
             // 1. Cold load -> parses XML (including UTF-8 BOM + non-ASCII column alignment) and writes cache
             var cold = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
@@ -340,14 +347,17 @@ public sealed class InheritanceTests {
             Assert.NotNull(cachedDef);
             Assert.Equal("concrete label", cachedDef.Label);
             Assert.Equal(
-                new SourceText(baseXml).GetPosition(baseXml.IndexOf("ConcreteTest", StringComparison.Ordinal)).Character,
+                new SourceText(baseXml).GetPosition(baseXml.IndexOf("ConcreteTest", StringComparison.Ordinal))
+                    .Character,
                 cachedDef.DefNameRange.Start.Character);
 
-            const string childXml = "<Defs><ThingDef ParentName=\"BaseTest\"><weaponTags><li>TagB</li></weaponTags><graphicData><drawSize>0.8</drawSize></graphicData></ThingDef></Defs>";
+            const string childXml =
+                "<Defs><ThingDef ParentName=\"BaseTest\"><weaponTags><li>TagB</li></weaponTags><graphicData><drawSize>0.8</drawSize></graphicData></ThingDef></Defs>";
             var childDoc = XmlParser.Parse(childXml);
             var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: warm);
             Assert.Contains(analyzer.Diagnose(childDoc), d => d.Code == "PAP021" && d.Message.Contains("drawSize"));
-            var weaponTagsHover = analyzer.Hover(childDoc, childDoc.Source.GetPosition(childXml.IndexOf("weaponTags", StringComparison.Ordinal) + 2));
+            var weaponTagsHover = analyzer.Hover(childDoc,
+                childDoc.Source.GetPosition(childXml.IndexOf("weaponTags", StringComparison.Ordinal) + 2));
             Assert.NotNull(weaponTagsHover);
             Assert.DoesNotContain("Inherited from", weaponTagsHover.Markdown);
 
@@ -365,6 +375,7 @@ public sealed class InheritanceTests {
             foreach (var bin in Directory.EnumerateFiles(cacheDir, "*.bin")) {
                 File.WriteAllText(bin, "corrupted garbage");
             }
+
             var afterCorrupt = DefInheritanceIndex.Load(env, workspaceRoot: null, cacheDirectory: cacheDir);
             Assert.False(afterCorrupt.UsedVanillaCache);
             Assert.Equal(1, afterCorrupt.VanillaNamedDefCount);
@@ -381,41 +392,42 @@ public sealed class InheritanceTests {
         var index = new DefInheritanceIndex();
 
         const string coreSkillsXml = """
-            <Defs>
-              <SkillDef>
-                <defName>Crafting</defName>
-                <label>crafting</label>
-              </SkillDef>
-            </Defs>
-            """;
-        index.UpdateDocument("file:///core/Skills.xml", XmlParser.Parse(coreSkillsXml), isFromMod: false, sourceLabel: "Core");
+                                     <Defs>
+                                       <SkillDef>
+                                         <defName>Crafting</defName>
+                                         <label>crafting</label>
+                                       </SkillDef>
+                                     </Defs>
+                                     """;
+        index.UpdateDocument("file:///core/Skills.xml", XmlParser.Parse(coreSkillsXml), isFromMod: false,
+            sourceLabel: "Core");
 
         const string modDefsXml = """
-            <Defs>
-              <SkillDef>
-                <defName>Mod_Gunsmithing</defName>
-                <label>gunsmithing</label>
-              </SkillDef>
-              <ThingDef>
-                <defName>Mod_Workbench</defName>
-                <label>weapon bench</label>
-              </ThingDef>
-            </Defs>
-            """;
+                                  <Defs>
+                                    <SkillDef>
+                                      <defName>Mod_Gunsmithing</defName>
+                                      <label>gunsmithing</label>
+                                    </SkillDef>
+                                    <ThingDef>
+                                      <defName>Mod_Workbench</defName>
+                                      <label>weapon bench</label>
+                                    </ThingDef>
+                                  </Defs>
+                                  """;
         var modDefsDoc = XmlParser.Parse(modDefsXml);
         index.UpdateDocument("file:///mod/Defs/Bench.xml", modDefsDoc, isFromMod: true, sourceLabel: "Mod");
 
         const string itemXml = """
-            <Defs>
-              <ThingDef>
-                <defName>Mod_Rifle</defName>
-                <workSkill>Crafting</workSkill>
-                <recipeUsers>
-                  <li>Mod_Workbench</li>
-                </recipeUsers>
-              </ThingDef>
-            </Defs>
-            """;
+                               <Defs>
+                                 <ThingDef>
+                                   <defName>Mod_Rifle</defName>
+                                   <workSkill>Crafting</workSkill>
+                                   <recipeUsers>
+                                     <li>Mod_Workbench</li>
+                                   </recipeUsers>
+                                 </ThingDef>
+                               </Defs>
+                               """;
         var itemDoc = XmlParser.Parse(itemXml);
         index.UpdateDocument("file:///mod/Defs/Item.xml", itemDoc, isFromMod: true, sourceLabel: "Mod");
 
@@ -449,7 +461,8 @@ public sealed class InheritanceTests {
         Assert.NotNull(selfDef);
         Assert.Equal("file:///mod/Defs/Bench.xml", selfDef.Uri);
 
-        var benchRefs = analyzer.FindReferences(modDefsDoc, modDefsDoc.Source.GetPosition(benchDefOffset), includeDeclaration: false);
+        var benchRefs = analyzer.FindReferences(modDefsDoc, modDefsDoc.Source.GetPosition(benchDefOffset),
+            includeDeclaration: false);
         var refLoc = Assert.Single(benchRefs);
         Assert.Equal("file:///mod/Defs/Item.xml", refLoc.Uri);
 
