@@ -66,7 +66,7 @@ public static partial class RimWorldLocator {
         }
 
         // 1. Version-specific Assemblies/ (matching game version if present, else highest x.y version dir)
-        var versionedAssembliesDir = FindBestVersionedAssembliesDir(workspaceRoot, gameMajorMinor);
+        var versionedAssembliesDir = FindBestVersionedSubdir(workspaceRoot, gameMajorMinor, "Assemblies", "*.dll");
         if (versionedAssembliesDir is not null) {
             CollectFromDir(versionedAssembliesDir);
         }
@@ -78,29 +78,25 @@ public static partial class RimWorldLocator {
         return results;
     }
 
-    private static string? FindBestVersionedAssembliesDir(string workspaceRoot, string? gameMajorMinor) {
+    internal static string? FindBestVersionedSubdir(
+        string workspaceRoot,
+        string? gameMajorMinor,
+        string subDirName,
+        string? requiredFilePattern = null) {
+        bool IsValidDir(string dir) =>
+            Directory.Exists(dir) &&
+            (requiredFilePattern is null || Directory.EnumerateFiles(dir, requiredFilePattern).Any());
+
         if (!string.IsNullOrWhiteSpace(gameMajorMinor)) {
-            var exact = Path.Combine(workspaceRoot, gameMajorMinor, "Assemblies");
-            if (Directory.Exists(exact) && Directory.EnumerateFiles(exact, "*.dll").Any()) {
-                return exact;
-            }
+            var exact = Path.Combine(workspaceRoot, gameMajorMinor, subDirName);
+            if (IsValidDir(exact)) return exact;
         }
 
-        var versioned = new List<(Version Version, string Dir)>();
-        foreach (var dir in Directory.EnumerateDirectories(workspaceRoot)) {
-            var name = Path.GetFileName(dir);
-            if (!VersionFolderRegex().IsMatch(name)) continue;
-            if (!Version.TryParse(name, out var version)) continue;
-
-            var assembliesDir = Path.Combine(dir, "Assemblies");
-            if (Directory.Exists(assembliesDir) && Directory.EnumerateFiles(assembliesDir, "*.dll").Any()) {
-                versioned.Add((version, assembliesDir));
-            }
-        }
-
-        return versioned
-            .OrderByDescending(v => v.Version)
-            .Select(v => v.Dir)
+        return Directory.EnumerateDirectories(workspaceRoot)
+            .Select(dir => (Name: Path.GetFileName(dir), SubDir: Path.Combine(dir, subDirName)))
+            .Where(x => VersionFolderRegex().IsMatch(x.Name) && Version.TryParse(x.Name, out _) && IsValidDir(x.SubDir))
+            .OrderByDescending(x => Version.Parse(x.Name))
+            .Select(x => x.SubDir)
             .FirstOrDefault();
     }
 

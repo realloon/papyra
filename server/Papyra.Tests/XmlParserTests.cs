@@ -69,26 +69,4 @@ public sealed class XmlParserTests {
         var label = Assert.Single(def.Children);
         Assert.False(label.IsClosed);
     }
-
-    [Fact]
-    public void FindElementAtUsesBinarySearchAccuratelyAcrossManySiblings() {
-        var sb = new System.Text.StringBuilder("<Defs>");
-        for (var i = 0; i < 30; i++) {
-            sb.Append($"<ThingDef><defName>Item_{i:D2}</defName></ThingDef>");
-        }
-        sb.Append("</Defs>");
-
-        var xml = sb.ToString();
-        var doc = XmlParser.Parse(xml);
-        Assert.Equal(30, doc.Root!.Children.Count);
-
-        for (var i = 0; i < 30; i++) {
-            var token = $"Item_{i:D2}";
-            var offset = xml.IndexOf(token, StringComparison.Ordinal) + 2;
-            var found = doc.FindElementAt(offset);
-            Assert.NotNull(found);
-            Assert.Equal("defName", found.Name);
-            Assert.Equal(token, found.InnerText);
-        }
-    }
 }

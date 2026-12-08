@@ -29,7 +29,7 @@ public sealed class DocumentAnalyzerTests {
         var redundant = Assert.Single(diagnostics, d => d.Code == "PAP020");
         Assert.Equal(DiagnosticSeverity.Hint, redundant.Severity);
         Assert.Contains("useHitPoints", redundant.Message);
-        Assert.Contains(DiagnosticTag.Unnecessary, redundant.Tags!);
+        Assert.Contains(DiagnosticTag.Unnecessary, redundant.Tags);
         Assert.Contains(diagnostics, d => d.Code == "PAP011" && d.Message.Contains("Unknown element '<bogus>'"));
     }
 

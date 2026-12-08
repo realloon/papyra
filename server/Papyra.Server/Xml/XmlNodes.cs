@@ -43,36 +43,19 @@ public sealed class XmlDocument {
     public XmlElement? Root => Roots.Count > 0 ? Roots[0] : null;
 
     public XmlElement? FindElementAt(int offset) {
-        for (var i = 0; i < Roots.Count; i++) {
-            var match = FindElementRecursive(Roots[i], offset);
+        foreach (var root in Roots) {
+            var match = FindElementRecursive(root, offset);
             if (match is not null) return match;
         }
         return null;
     }
 
     private static XmlElement? FindElementRecursive(XmlElement element, int offset) {
-        if (!element.FullSpan.ContainsInclusive(offset)) {
-            return null;
-        }
-
-        if (!element.HasChildren) {
-            return element;
-        }
+        if (!element.FullSpan.ContainsInclusive(offset)) return null;
+        if (!element.HasChildren) return element;
 
         var children = element.Children;
-        var count = children.Count;
-        if (count <= 8) {
-            for (var i = 0; i < count; i++) {
-                var child = children[i];
-                if (child.FullSpan.ContainsInclusive(offset)) {
-                    return FindElementRecursive(child, offset);
-                }
-            }
-            return element;
-        }
-
-        // Binary search for the rightmost child with OpenTagSpan.Start <= offset
-        int lo = 0, hi = count - 1, candidate = -1;
+        int lo = 0, hi = children.Count - 1, candidate = -1;
         while (lo <= hi) {
             var mid = lo + ((hi - lo) >> 1);
             if (children[mid].OpenTagSpan.Start <= offset) {
@@ -83,13 +66,11 @@ public sealed class XmlDocument {
             }
         }
 
-        if (candidate >= 0) {
-            if (candidate > 0 && children[candidate - 1].FullSpan.ContainsInclusive(offset)) {
-                return FindElementRecursive(children[candidate - 1], offset);
-            }
-            if (children[candidate].FullSpan.ContainsInclusive(offset)) {
-                return FindElementRecursive(children[candidate], offset);
-            }
+        if (candidate > 0 && children[candidate - 1].FullSpan.ContainsInclusive(offset)) {
+            return FindElementRecursive(children[candidate - 1], offset);
+        }
+        if (candidate >= 0 && children[candidate].FullSpan.ContainsInclusive(offset)) {
+            return FindElementRecursive(children[candidate], offset);
         }
 
         return element;

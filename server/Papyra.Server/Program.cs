@@ -5,13 +5,13 @@ using Papyra.Server.Protocol;
 using Papyra.Server.RimWorld;
 using Papyra.Server.Schema;
 
-var transport = new JsonRpcTransport(
-    Console.OpenStandardInput(),
-    Console.OpenStandardOutput());
-
+var transport = new JsonRpcTransport(Console.OpenStandardInput(), Console.OpenStandardOutput());
 var emptyAnalyzer = new DocumentAnalyzer(SchemaRegistry.EmptyDefs());
-var loadedResults = new List<RimWorldLoadResult>();
+var loadState = new RimWorldLoadResult?[1];
 var lastModDllFingerprint = "";
+
+void ReplaceLoad(RimWorldLoadResult? next) =>
+    Interlocked.Exchange(ref loadState[0], next)?.Dispose();
 
 DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? workspaceRoot) {
     var env = RimWorldLocator.Discover(configuredRimWorldPath, workspaceRoot);
@@ -23,28 +23,18 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
     // Load DLL schema and XML inheritance index concurrently
     var schemaTask = Task.Run(() => RimWorldSchemaLoader.Load(env));
     DefInheritanceIndex inheritance;
-    RimWorldLoadResult result;
     try {
-        inheritance = DefInheritanceIndex.Load(env, workspaceRoot, deferModDefRefs: true);
+        inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
     } catch {
-        // Ensure schemaTask is observed and any loaded PEReader resources are disposed on failure
-        try {
-            schemaTask.GetAwaiter().GetResult().Dispose();
-        } catch {
-            // Suppress secondary exception so the primary failure propagates
-        }
+        try { schemaTask.GetAwaiter().GetResult().Dispose(); } catch { /* preserve primary failure */ }
         throw;
     }
 
-    result = schemaTask.GetAwaiter().GetResult();
-    loadedResults.Add(result);
+    var result = schemaTask.GetAwaiter().GetResult();
+    ReplaceLoad(result);
     lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
-    inheritance.AttachSchemaAndExtractModDefRefs(result.Schema);
 
-    var modNames = env.ModAssemblyPaths.Count > 0
-        ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
-        : "none";
-
+    var modNames = env.ModAssemblyPaths.Count > 0 ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName)) : "none";
     var xmlSource = inheritance.UsedVanillaCache ? "cached" : "parsed";
     Console.Error.WriteLine(
         $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
@@ -62,26 +52,15 @@ SchemaRegistry? ReloadSchemaOnDllChange(string? configuredRimWorldPath, string? 
     if (env is null) return null;
 
     var fingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
-    if (fingerprint == lastModDllFingerprint) {
-        return null; // Coalesce duplicate watcher events for the same build
-    }
+    if (fingerprint == lastModDllFingerprint) return null;
 
     for (var attempt = 0; attempt < 2; attempt++) {
         try {
             var result = RimWorldSchemaLoader.Load(env);
             lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
+            ReplaceLoad(result);
 
-            // Dispose previous load results now that the new schema is ready
-            foreach (var old in loadedResults) {
-                old.Dispose();
-            }
-            loadedResults.Clear();
-            loadedResults.Add(result);
-
-            var modNames = env.ModAssemblyPaths.Count > 0
-                ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
-                : "none";
-
+            var modNames = env.ModAssemblyPaths.Count > 0 ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName)) : "none";
             Console.Error.WriteLine(
                 $"[Papyra] Hot-reloaded DLLs in {result.Elapsed.TotalMilliseconds:F0}ms: " +
                 $"{result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}].");
@@ -104,12 +83,9 @@ static string ComputeModDllFingerprint(IReadOnlyList<string> modAssemblyPaths) {
     foreach (var path in modAssemblyPaths) {
         try {
             var info = new FileInfo(path);
-            sb.Append(path)
-                .Append('|')
-                .Append(info.Exists ? info.Length : -1)
-                .Append('|')
-                .Append(info.Exists ? info.LastWriteTimeUtc.Ticks : 0)
-                .Append(';');
+            sb.Append(path).Append('|')
+                .Append(info.Exists ? info.Length : -1).Append('|')
+                .Append(info.Exists ? info.LastWriteTimeUtc.Ticks : 0).Append(';');
         } catch {
             sb.Append(path).Append("|err;");
         }
@@ -118,11 +94,8 @@ static string ComputeModDllFingerprint(IReadOnlyList<string> modAssemblyPaths) {
 }
 
 var server = new LspServer(transport, emptyAnalyzer, CreateInitialAnalyzer, ReloadSchemaOnDllChange);
-
 try {
     return await server.RunAsync();
 } finally {
-    foreach (var result in loadedResults) {
-        result.Dispose();
-    }
+    ReplaceLoad(null);
 }

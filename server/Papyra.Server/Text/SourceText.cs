@@ -15,7 +15,7 @@ public readonly record struct TextSpan(int Start, int End) {
 public readonly record struct TextRange(TextPosition Start, TextPosition End);
 
 public sealed class SourceText(string content) {
-    private static readonly SearchValues<char> NewLineChars = SearchValues.Create('\r', '\n');
+    internal static readonly SearchValues<char> NewLineChars = SearchValues.Create('\r', '\n');
 
     private int[]? _lineStarts;
 

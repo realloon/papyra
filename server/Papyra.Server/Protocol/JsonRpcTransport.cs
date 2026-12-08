@@ -1,37 +1,27 @@
 using System.Buffers;
-using System.Buffers.Text;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 namespace Papyra.Server.Protocol;
 
 public sealed class JsonRpcTransport(Stream input, Stream output) {
-    private static readonly byte[] HeaderPrefix = "Content-Length: "u8.ToArray();
-    private static readonly byte[] HeaderSuffix = "\r\n\r\n"u8.ToArray();
-
+    private readonly Stream _input = input.CanRead ? new BufferedStream(input, 16384) : input;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly byte[] _readBuffer = new byte[16384];
-    private int _readOffset;
-    private int _readCount;
-
     private readonly ArrayBufferWriter<byte> _jsonBuffer = new(8192);
-    private readonly byte[] _headerWriteBuffer = new byte[48];
-    private byte[] _headerLineBuffer = new byte[128];
 
     public async Task<JsonDocument?> ReadMessageAsync(CancellationToken ct = default) {
         var contentLength = -1;
 
         while (true) {
-            var lineLen = await ReadHeaderLineBytesAsync(ct);
-            if (lineLen < 0) {
-                return null; // EOF
-            }
+            var line = await ReadHeaderLineAsync(ct);
+            if (line is null) return null;
+            if (line.Length == 0) break;
 
-            if (lineLen == 0) {
-                break; // End of headers
-            }
-
-            if (TryParseContentLength(_headerLineBuffer.AsSpan(0, lineLen), out var parsed)) {
+            const string prefix = "Content-Length:";
+            if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(line[prefix.Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)) {
                 contentLength = parsed;
             }
         }
@@ -40,29 +30,12 @@ public sealed class JsonRpcTransport(Stream input, Stream output) {
             throw new InvalidDataException("Missing or invalid Content-Length header.");
         }
 
-        // JsonDocument.Parse(ReadOnlyMemory<byte>) retains a reference to the backing memory
-        // until JsonDocument.Dispose(), so allocate an owned buffer to prevent aliasing or use-after-return.
         var body = GC.AllocateUninitializedArray<byte>(contentLength);
-        var copied = 0;
-
-        var available = _readCount - _readOffset;
-        if (available > 0) {
-            var take = Math.Min(available, contentLength);
-            Buffer.BlockCopy(_readBuffer, _readOffset, body, 0, take);
-            _readOffset += take;
-            copied = take;
-            if (_readOffset == _readCount) {
-                _readOffset = 0;
-                _readCount = 0;
-            }
-        }
-
-        while (copied < contentLength) {
-            var n = await input.ReadAsync(body.AsMemory(copied, contentLength - copied), ct);
-            if (n == 0) {
-                return null;
-            }
-            copied += n;
+        var read = 0;
+        while (read < contentLength) {
+            var n = await _input.ReadAsync(body.AsMemory(read, contentLength - read), ct);
+            if (n == 0) return null;
+            read += n;
         }
 
         return JsonDocument.Parse(body);
@@ -76,115 +49,27 @@ public sealed class JsonRpcTransport(Stream input, Stream output) {
                 JsonSerializer.Serialize(writer, payload, typeInfo);
             }
 
-            await WriteFramedBufferLockedAsync(_jsonBuffer.WrittenMemory, ct);
+            var header = Encoding.ASCII.GetBytes($"Content-Length: {_jsonBuffer.WrittenCount}\r\n\r\n");
+            await output.WriteAsync(header, ct);
+            await output.WriteAsync(_jsonBuffer.WrittenMemory, ct);
+            await output.FlushAsync(ct);
         } finally {
             _writeLock.Release();
         }
     }
 
-    public async Task WriteMessageAsync(object payload, JsonSerializerOptions options, CancellationToken ct = default) {
-        await _writeLock.WaitAsync(ct);
-        try {
-            _jsonBuffer.ResetWrittenCount();
-            using (var writer = new Utf8JsonWriter(_jsonBuffer)) {
-                JsonSerializer.Serialize(writer, payload, payload.GetType(), options);
-            }
-
-            await WriteFramedBufferLockedAsync(_jsonBuffer.WrittenMemory, ct);
-        } finally {
-            _writeLock.Release();
-        }
-    }
-
-    private async Task WriteFramedBufferLockedAsync(ReadOnlyMemory<byte> jsonBody, CancellationToken ct) {
-        var bodyLen = jsonBody.Length;
-
-        HeaderPrefix.CopyTo(_headerWriteBuffer, 0);
-        Utf8Formatter.TryFormat(bodyLen, _headerWriteBuffer.AsSpan(HeaderPrefix.Length), out var digits);
-        HeaderSuffix.CopyTo(_headerWriteBuffer, HeaderPrefix.Length + digits);
-        var headerLen = HeaderPrefix.Length + digits + HeaderSuffix.Length;
-
-        await output.WriteAsync(_headerWriteBuffer.AsMemory(0, headerLen), ct);
-        await output.WriteAsync(jsonBody, ct);
-        await output.FlushAsync(ct);
-    }
-
-    private async Task<int> ReadHeaderLineBytesAsync(CancellationToken ct) {
-        var lineLen = 0;
-
+    private async Task<string?> ReadHeaderLineAsync(CancellationToken ct) {
+        var bytes = new List<byte>(64);
+        var one = new byte[1];
         while (true) {
-            if (_readOffset >= _readCount) {
-                _readOffset = 0;
-                _readCount = await input.ReadAsync(_readBuffer, ct);
-                if (_readCount == 0) {
-                    return lineLen == 0 ? -1 : lineLen;
-                }
+            if (await _input.ReadAsync(one, ct) == 0) {
+                return bytes.Count == 0 ? null : Encoding.ASCII.GetString(bytes.ToArray());
             }
-
-            var available = _readBuffer.AsSpan(_readOffset, _readCount - _readOffset);
-            var nl = available.IndexOf((byte)'\n');
-            if (nl >= 0) {
-                var chunkLen = nl;
-                if (chunkLen > 0) {
-                    EnsureHeaderCapacity(lineLen + chunkLen);
-                    available[..chunkLen].CopyTo(_headerLineBuffer.AsSpan(lineLen));
-                    lineLen += chunkLen;
-                }
-                _readOffset += nl + 1;
-                if (_readOffset == _readCount) {
-                    _readOffset = 0;
-                    _readCount = 0;
-                }
-
-                if (lineLen > 0 && _headerLineBuffer[lineLen - 1] == (byte)'\r') {
-                    lineLen--;
-                }
-                return lineLen;
+            if (one[0] == '\n') {
+                if (bytes.Count > 0 && bytes[^1] == '\r') bytes.RemoveAt(bytes.Count - 1);
+                return Encoding.ASCII.GetString(bytes.ToArray());
             }
-
-            // No newline in current buffer chunk; copy entire available chunk and refill
-            EnsureHeaderCapacity(lineLen + available.Length);
-            available.CopyTo(_headerLineBuffer.AsSpan(lineLen));
-            lineLen += available.Length;
-            _readOffset = 0;
-            _readCount = 0;
+            bytes.Add(one[0]);
         }
-    }
-
-    private void EnsureHeaderCapacity(int required) {
-        if (required <= _headerLineBuffer.Length) return;
-        var nextSize = Math.Max(required, _headerLineBuffer.Length * 2);
-        Array.Resize(ref _headerLineBuffer, nextSize);
-    }
-
-    private static bool TryParseContentLength(ReadOnlySpan<byte> line, out int contentLength) {
-        contentLength = -1;
-        ReadOnlySpan<byte> prefix = "content-length:"u8;
-        if (line.Length <= prefix.Length) return false;
-
-        for (var i = 0; i < prefix.Length; i++) {
-            var b = line[i];
-            if (b >= (byte)'A' && b <= (byte)'Z') b = (byte)(b | 0x20);
-            if (b != prefix[i]) return false;
-        }
-
-        var valueSpan = line[prefix.Length..];
-        while (valueSpan.Length > 0 && (valueSpan[0] == (byte)' ' || valueSpan[0] == (byte)'\t')) {
-            valueSpan = valueSpan[1..];
-        }
-
-        if (!Utf8Parser.TryParse(valueSpan, out contentLength, out var consumed) || contentLength < 0) {
-            return false;
-        }
-
-        // Reject trailing non-whitespace characters (e.g. "Content-Length: 100abc")
-        for (var i = consumed; i < valueSpan.Length; i++) {
-            if (valueSpan[i] != (byte)' ' && valueSpan[i] != (byte)'\t') {
-                contentLength = -1;
-                return false;
-            }
-        }
-
-        return true;
     }
 }

@@ -22,19 +22,11 @@ public sealed class RimWorldLoadResult(
     public TimeSpan Elapsed { get; } = elapsed;
 
     public void Dispose() {
-        foreach (var resource in ownedResources) {
-            resource.Dispose();
-        }
+        foreach (var resource in ownedResources) resource.Dispose();
     }
 }
 
-internal enum MetaTypeKind : byte {
-    Primitive,
-    Named,
-    Array,
-    GenericInstance,
-    Opaque
-}
+internal enum MetaTypeKind : byte { Primitive, Named, Array, GenericInstance, Opaque }
 
 internal sealed class MetaTypeRef {
     public required MetaTypeKind Kind { get; init; }
@@ -49,60 +41,51 @@ internal sealed class MetaTypeRef {
         ElementType is { FullName: "System.Nullable`1" } &&
         GenericArguments is { Length: 1 };
 
-    public static MetaTypeRef OpaqueInstance { get; } = new() {
-        Kind = MetaTypeKind.Opaque,
-        FullName = "System.Object",
-        SimpleName = "Object"
-    };
+    public static MetaTypeRef OpaqueInstance { get; } = new() { Kind = MetaTypeKind.Opaque, FullName = "System.Object", SimpleName = "Object" };
 }
 
-internal sealed class TypeEntry {
-    public required LoadedModule Module { get; init; }
-    public required TypeDefinitionHandle Handle { get; init; }
-    public required string Name { get; init; }
-    public required string FullName { get; init; }
-    public required string XmlName { get; init; }
-    public required string? BaseTypeFullName { get; init; }
-    public required string? BaseTypeSimpleName { get; init; }
-    public required bool IsAbstract { get; init; }
-    public required bool IsInterface { get; init; }
-    public required bool IsEnum { get; init; }
-    public required bool HasGenericParameters { get; init; }
+internal sealed record TypeEntry(
+    LoadedModule Module,
+    TypeDefinitionHandle Handle,
+    string Name,
+    string FullName,
+    string XmlName,
+    string? BaseTypeFullName,
+    string? BaseTypeSimpleName,
+    bool IsAbstract,
+    bool IsInterface,
+    bool IsEnum,
+    bool HasGenericParameters) {
     public bool IsMod => Module.IsMod;
 }
 
 internal sealed class LoadedModule : IDisposable {
+    private readonly Dictionary<StringHandle, string> _namespaceCache = [];
+    private readonly Dictionary<AssemblyReferenceHandle, string> _asmRefCache = [];
+    private readonly Dictionary<TypeReferenceHandle, (string FullName, string SimpleName, string? AssemblyName)> _typeRefCache = [];
+    private readonly Dictionary<TypeDefinitionHandle, (string FullName, string SimpleName)> _typeDefNameCache = [];
+
+    private bool _attrCtorsIndexed;
+    private readonly HashSet<EntityHandle> _flagsAttrCtors = [];
+    private readonly HashSet<EntityHandle> _unsavedAttrCtors = [];
+    private readonly HashSet<EntityHandle> _loadAliasAttrCtors = [];
+
     public PEReader PeReader { get; }
     public MetadataReader Reader { get; }
     public string AssemblyName { get; }
     public bool IsMod { get; }
     public MetadataSignatureProvider SignatureProvider { get; }
 
-    public HashSet<EntityHandle> CompilerGeneratedAttrCtors { get; }
-    public HashSet<EntityHandle> FlagsAttrCtors { get; }
-    public HashSet<EntityHandle> UnsavedAttrCtors { get; }
-    public HashSet<EntityHandle> LoadAliasAttrCtors { get; }
-
-    private readonly Dictionary<StringHandle, string> _namespaceCache = new();
-    private readonly Dictionary<AssemblyReferenceHandle, string> _asmRefNameCache = new();
-    private readonly Dictionary<TypeReferenceHandle, (string FullName, string SimpleName, string? AssemblyName)> _typeRefCache = new();
-    private readonly Dictionary<TypeDefinitionHandle, (string FullName, string SimpleName)> _typeDefNameCache = new();
+    public HashSet<EntityHandle> FlagsAttrCtors { get { EnsureAttrCtorsIndexed(); return _flagsAttrCtors; } }
+    public HashSet<EntityHandle> UnsavedAttrCtors { get { EnsureAttrCtorsIndexed(); return _unsavedAttrCtors; } }
+    public HashSet<EntityHandle> LoadAliasAttrCtors { get { EnsureAttrCtorsIndexed(); return _loadAliasAttrCtors; } }
 
     private LoadedModule(PEReader peReader, MetadataReader reader, bool isMod) {
         PeReader = peReader;
         Reader = reader;
         IsMod = isMod;
-        AssemblyName = reader.IsAssembly
-            ? reader.GetString(reader.GetAssemblyDefinition().Name)
-            : "";
+        AssemblyName = reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : "";
         SignatureProvider = new MetadataSignatureProvider(this);
-
-        CompilerGeneratedAttrCtors = [];
-        FlagsAttrCtors = [];
-        UnsavedAttrCtors = [];
-        LoadAliasAttrCtors = [];
-
-        IndexWellKnownAttributeCtors();
     }
 
     public static LoadedModule? TryLoadInMemory(string path, bool isMod) {
@@ -112,217 +95,138 @@ internal sealed class LoadedModule : IDisposable {
             peReader.Dispose();
             return null;
         }
-
-        var reader = peReader.GetMetadataReader();
-        return new LoadedModule(peReader, reader, isMod);
+        return new LoadedModule(peReader, peReader.GetMetadataReader(), isMod);
     }
 
     public string GetCachedNamespace(StringHandle handle) {
         if (handle.IsNil) return "";
-        if (_namespaceCache.TryGetValue(handle, out var cached)) {
-            return cached;
+        if (!_namespaceCache.TryGetValue(handle, out var ns)) {
+            _namespaceCache[handle] = ns = Reader.GetString(handle);
         }
-
-        var ns = Reader.GetString(handle);
-        _namespaceCache[handle] = ns;
         return ns;
     }
 
     public (string FullName, string SimpleName) GetTypeDefName(TypeDefinitionHandle handle) {
-        if (_typeDefNameCache.TryGetValue(handle, out var cached)) {
-            return cached;
-        }
+        if (_typeDefNameCache.TryGetValue(handle, out var cached)) return cached;
 
         var td = Reader.GetTypeDefinition(handle);
-        var simpleName = Reader.GetString(td.Name);
-        string fullName;
-        if (td.IsNested) {
-            var (declFull, _) = GetTypeDefName(td.GetDeclaringType());
-            fullName = $"{declFull}+{simpleName}";
-        } else {
-            var ns = GetCachedNamespace(td.Namespace);
-            fullName = ns.Length == 0 ? simpleName : $"{ns}.{simpleName}";
-        }
+        var simple = Reader.GetString(td.Name);
+        var full = td.IsNested
+            ? $"{GetTypeDefName(td.GetDeclaringType()).FullName}+{simple}"
+            : GetCachedNamespace(td.Namespace) is { Length: > 0 } ns ? $"{ns}.{simple}" : simple;
 
-        var res = (fullName, simpleName);
-        _typeDefNameCache[handle] = res;
-        return res;
-    }
-
-    public string GetCachedAssemblyRefName(AssemblyReferenceHandle handle) {
-        if (_asmRefNameCache.TryGetValue(handle, out var cached)) {
-            return cached;
-        }
-
-        var name = Reader.GetString(Reader.GetAssemblyReference(handle).Name);
-        _asmRefNameCache[handle] = name;
-        return name;
+        return _typeDefNameCache[handle] = (full, simple);
     }
 
     public (string FullName, string SimpleName, string? AssemblyName) GetTypeRefName(TypeReferenceHandle handle) {
-        if (_typeRefCache.TryGetValue(handle, out var cached)) {
-            return cached;
-        }
+        if (_typeRefCache.TryGetValue(handle, out var cached)) return cached;
 
         var tr = Reader.GetTypeReference(handle);
-        var simpleName = Reader.GetString(tr.Name);
-        string fullName;
-        string? asmName = null;
+        var simple = Reader.GetString(tr.Name);
+        string full;
+        string? asm = null;
         if (tr.ResolutionScope.Kind == HandleKind.TypeReference) {
-            var (declFull, _, declAsm) = GetTypeRefName((TypeReferenceHandle)tr.ResolutionScope);
-            fullName = $"{declFull}+{simpleName}";
-            asmName = declAsm;
+            var decl = GetTypeRefName((TypeReferenceHandle)tr.ResolutionScope);
+            full = $"{decl.FullName}+{simple}";
+            asm = decl.AssemblyName;
         } else {
             var ns = GetCachedNamespace(tr.Namespace);
-            fullName = ns.Length == 0 ? simpleName : $"{ns}.{simpleName}";
+            full = ns.Length == 0 ? simple : $"{ns}.{simple}";
             if (tr.ResolutionScope.Kind == HandleKind.AssemblyReference) {
-                asmName = GetCachedAssemblyRefName((AssemblyReferenceHandle)tr.ResolutionScope);
+                var asmHandle = (AssemblyReferenceHandle)tr.ResolutionScope;
+                if (!_asmRefCache.TryGetValue(asmHandle, out asm)) {
+                    _asmRefCache[asmHandle] = asm = Reader.GetString(Reader.GetAssemblyReference(asmHandle).Name);
+                }
             }
         }
 
-        var res = (fullName, simpleName, asmName);
-        _typeRefCache[handle] = res;
-        return res;
+        return _typeRefCache[handle] = (full, simple, asm);
     }
 
     public (string? FullName, string? SimpleName) ResolveBaseTypeName(EntityHandle baseHandle) {
         if (baseHandle.IsNil) return (null, null);
-
         switch (baseHandle.Kind) {
-            case HandleKind.TypeDefinition: {
-                var (full, simple) = GetTypeDefName((TypeDefinitionHandle)baseHandle);
-                return (full, simple);
-            }
-            case HandleKind.TypeReference: {
+            case HandleKind.TypeDefinition:
+                return GetTypeDefName((TypeDefinitionHandle)baseHandle);
+            case HandleKind.TypeReference:
                 var (full, simple, _) = GetTypeRefName((TypeReferenceHandle)baseHandle);
                 return (full, simple);
-            }
-            case HandleKind.TypeSpecification: {
+            case HandleKind.TypeSpecification:
                 try {
-                    var ts = Reader.GetTypeSpecification((TypeSpecificationHandle)baseHandle);
-                    var decoded = ts.DecodeSignature(SignatureProvider, null);
-                    if (decoded.Kind == MetaTypeKind.GenericInstance && decoded.ElementType is not null) {
-                        return (decoded.ElementType.FullName, decoded.ElementType.SimpleName);
-                    }
-                    return (decoded.FullName, decoded.SimpleName);
+                    var decoded = Reader.GetTypeSpecification((TypeSpecificationHandle)baseHandle).DecodeSignature(SignatureProvider, null);
+                    return decoded is { Kind: MetaTypeKind.GenericInstance, ElementType: not null }
+                        ? (decoded.ElementType.FullName, decoded.ElementType.SimpleName)
+                        : (decoded.FullName, decoded.SimpleName);
                 } catch {
                     return (null, null);
                 }
-            }
             default:
                 return (null, null);
         }
     }
 
-    public HashSet<TypeDefinitionHandle> CollectCompilerGeneratedTypeHandles() {
-        var result = new HashSet<TypeDefinitionHandle>();
-        if (CompilerGeneratedAttrCtors.Count == 0) return result;
+    private void EnsureAttrCtorsIndexed() {
+        if (_attrCtorsIndexed) return;
+        _attrCtorsIndexed = true;
 
-        foreach (var cah in Reader.CustomAttributes) {
-            var ca = Reader.GetCustomAttribute(cah);
-            if (ca.Parent.Kind == HandleKind.TypeDefinition &&
-                CompilerGeneratedAttrCtors.Contains(ca.Constructor)) {
-                result.Add((TypeDefinitionHandle)ca.Parent);
-            }
-        }
-
-        return result;
-    }
-
-    private void IndexWellKnownAttributeCtors() {
-        // 1. Check TypeRefs for external attributes (CompilerGeneratedAttribute, FlagsAttribute, and Verse.* in mod DLLs)
         var targetTypeRefs = new Dictionary<TypeReferenceHandle, HashSet<EntityHandle>>();
         foreach (var trh in Reader.TypeReferences) {
             var tr = Reader.GetTypeReference(trh);
-            var targetSet = MatchWellKnownAttribute(tr.Namespace, tr.Name);
-            if (targetSet is not null) {
-                targetTypeRefs[trh] = targetSet;
-            }
+            if (MatchWellKnownAttr(tr.Namespace, tr.Name) is { } set) targetTypeRefs[trh] = set;
         }
 
         if (targetTypeRefs.Count > 0) {
             foreach (var mrh in Reader.MemberReferences) {
                 var mr = Reader.GetMemberReference(mrh);
                 if (mr.Parent.Kind == HandleKind.TypeReference &&
-                    targetTypeRefs.TryGetValue((TypeReferenceHandle)mr.Parent, out var targetSet)) {
-                    targetSet.Add(mrh);
+                    targetTypeRefs.TryGetValue((TypeReferenceHandle)mr.Parent, out var set)) {
+                    set.Add(mrh);
                 }
             }
         }
 
-        // 2. Check TypeDefs for in-assembly attributes (only Assembly-CSharp defines Verse.UnsavedAttribute / Verse.LoadAliasAttribute)
         if (!IsMod) {
             foreach (var tdh in Reader.TypeDefinitions) {
                 var td = Reader.GetTypeDefinition(tdh);
-                var targetSet = MatchWellKnownAttribute(td.Namespace, td.Name);
-                if (targetSet is null) continue;
-
+                if (MatchWellKnownAttr(td.Namespace, td.Name) is not { } set) continue;
                 foreach (var mh in td.GetMethods()) {
-                    var m = Reader.GetMethodDefinition(mh);
-                    if (Reader.StringComparer.Equals(m.Name, ".ctor")) {
-                        targetSet.Add(mh);
-                    }
+                    if (Reader.StringComparer.Equals(Reader.GetMethodDefinition(mh).Name, ".ctor")) set.Add(mh);
                 }
             }
         }
     }
 
-    private HashSet<EntityHandle>? MatchWellKnownAttribute(StringHandle ns, StringHandle name) {
-        if (Reader.StringComparer.Equals(name, "CompilerGeneratedAttribute") &&
-            Reader.StringComparer.Equals(ns, "System.Runtime.CompilerServices")) {
-            return CompilerGeneratedAttrCtors;
-        }
-        if (Reader.StringComparer.Equals(name, "FlagsAttribute") &&
-            Reader.StringComparer.Equals(ns, "System")) {
-            return FlagsAttrCtors;
-        }
-        if (Reader.StringComparer.Equals(name, "UnsavedAttribute") &&
-            Reader.StringComparer.Equals(ns, "Verse")) {
-            return UnsavedAttrCtors;
-        }
-        if (Reader.StringComparer.Equals(name, "LoadAliasAttribute") &&
-            Reader.StringComparer.Equals(ns, "Verse")) {
-            return LoadAliasAttrCtors;
-        }
+    private HashSet<EntityHandle>? MatchWellKnownAttr(StringHandle ns, StringHandle name) {
+        if (Reader.StringComparer.Equals(name, "FlagsAttribute") && Reader.StringComparer.Equals(ns, "System")) return _flagsAttrCtors;
+        if (Reader.StringComparer.Equals(name, "UnsavedAttribute") && Reader.StringComparer.Equals(ns, "Verse")) return _unsavedAttrCtors;
+        if (Reader.StringComparer.Equals(name, "LoadAliasAttribute") && Reader.StringComparer.Equals(ns, "Verse")) return _loadAliasAttrCtors;
         return null;
     }
 
-    public void Dispose() {
-        PeReader.Dispose();
-    }
+    public void Dispose() => PeReader.Dispose();
 }
 
 internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatureTypeProvider<MetaTypeRef, object?> {
-    private static readonly Dictionary<PrimitiveTypeCode, MetaTypeRef> PrimitiveCache = new() {
-        [PrimitiveTypeCode.Boolean] = MakePrimitive(PrimitiveTypeCode.Boolean, "System.Boolean", "Boolean"),
-        [PrimitiveTypeCode.Char] = MakePrimitive(PrimitiveTypeCode.Char, "System.Char", "Char"),
-        [PrimitiveTypeCode.SByte] = MakePrimitive(PrimitiveTypeCode.SByte, "System.SByte", "SByte"),
-        [PrimitiveTypeCode.Byte] = MakePrimitive(PrimitiveTypeCode.Byte, "System.Byte", "Byte"),
-        [PrimitiveTypeCode.Int16] = MakePrimitive(PrimitiveTypeCode.Int16, "System.Int16", "Int16"),
-        [PrimitiveTypeCode.UInt16] = MakePrimitive(PrimitiveTypeCode.UInt16, "System.UInt16", "UInt16"),
-        [PrimitiveTypeCode.Int32] = MakePrimitive(PrimitiveTypeCode.Int32, "System.Int32", "Int32"),
-        [PrimitiveTypeCode.UInt32] = MakePrimitive(PrimitiveTypeCode.UInt32, "System.UInt32", "UInt32"),
-        [PrimitiveTypeCode.Int64] = MakePrimitive(PrimitiveTypeCode.Int64, "System.Int64", "Int64"),
-        [PrimitiveTypeCode.UInt64] = MakePrimitive(PrimitiveTypeCode.UInt64, "System.UInt64", "UInt64"),
-        [PrimitiveTypeCode.Single] = MakePrimitive(PrimitiveTypeCode.Single, "System.Single", "Single"),
-        [PrimitiveTypeCode.Double] = MakePrimitive(PrimitiveTypeCode.Double, "System.Double", "Double"),
-        [PrimitiveTypeCode.String] = MakePrimitive(PrimitiveTypeCode.String, "System.String", "String"),
-        [PrimitiveTypeCode.Object] = MakePrimitive(PrimitiveTypeCode.Object, "System.Object", "Object"),
-        [PrimitiveTypeCode.Void] = MakePrimitive(PrimitiveTypeCode.Void, "System.Void", "Void"),
-        [PrimitiveTypeCode.IntPtr] = MakePrimitive(PrimitiveTypeCode.IntPtr, "System.IntPtr", "IntPtr"),
-        [PrimitiveTypeCode.UIntPtr] = MakePrimitive(PrimitiveTypeCode.UIntPtr, "System.UIntPtr", "UIntPtr"),
-        [PrimitiveTypeCode.TypedReference] = MakePrimitive(PrimitiveTypeCode.TypedReference, "System.TypedReference", "TypedReference")
-    };
+    private static readonly MetaTypeRef?[] PrimitiveCache = CreatePrimitiveCache();
 
-    private static MetaTypeRef MakePrimitive(PrimitiveTypeCode code, string fullName, string simpleName) => new() {
-        Kind = MetaTypeKind.Primitive,
-        PrimitiveType = code,
-        FullName = fullName,
-        SimpleName = simpleName
-    };
+    private static MetaTypeRef?[] CreatePrimitiveCache() {
+        var cache = new MetaTypeRef?[32];
+        foreach (var code in Enum.GetValues<PrimitiveTypeCode>()) {
+            if ((uint)code < cache.Length) {
+                var simple = code.ToString();
+                cache[(int)code] = new MetaTypeRef {
+                    Kind = MetaTypeKind.Primitive,
+                    PrimitiveType = code,
+                    FullName = "System." + simple,
+                    SimpleName = simple
+                };
+            }
+        }
+        return cache;
+    }
 
     public MetaTypeRef GetPrimitiveType(PrimitiveTypeCode typeCode) =>
-        PrimitiveCache.TryGetValue(typeCode, out var cached) ? cached : MetaTypeRef.OpaqueInstance;
+        (uint)typeCode < PrimitiveCache.Length ? PrimitiveCache[(int)typeCode] ?? MetaTypeRef.OpaqueInstance : MetaTypeRef.OpaqueInstance;
 
     public MetaTypeRef GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) {
         var (full, simple) = module.GetTypeDefName(handle);
@@ -330,8 +234,8 @@ internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatur
     }
 
     public MetaTypeRef GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) {
-        var (full, simple, asmName) = module.GetTypeRefName(handle);
-        return new MetaTypeRef { Kind = MetaTypeKind.Named, FullName = full, SimpleName = simple, AssemblyName = asmName };
+        var (full, simple, asm) = module.GetTypeRefName(handle);
+        return new MetaTypeRef { Kind = MetaTypeKind.Named, FullName = full, SimpleName = simple, AssemblyName = asm };
     }
 
     public MetaTypeRef GetSZArrayType(MetaTypeRef elementType) => new() {
@@ -341,8 +245,7 @@ internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatur
         SimpleName = elementType.SimpleName + "[]"
     };
 
-    public MetaTypeRef GetArrayType(MetaTypeRef elementType, ArrayShape shape) =>
-        GetSZArrayType(elementType);
+    public MetaTypeRef GetArrayType(MetaTypeRef elementType, ArrayShape shape) => GetSZArrayType(elementType);
 
     public MetaTypeRef GetGenericInstantiation(MetaTypeRef genericType, ImmutableArray<MetaTypeRef> typeArguments) => new() {
         Kind = MetaTypeKind.GenericInstance,
@@ -359,11 +262,8 @@ internal sealed class MetadataSignatureProvider(LoadedModule module) : ISignatur
     public MetaTypeRef GetFunctionPointerType(MethodSignature<MetaTypeRef> signature) => MetaTypeRef.OpaqueInstance;
     public MetaTypeRef GetGenericMethodParameter(object? genericContext, int index) => MetaTypeRef.OpaqueInstance;
     public MetaTypeRef GetGenericTypeParameter(object? genericContext, int index) => MetaTypeRef.OpaqueInstance;
-
-    public MetaTypeRef GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) {
-        var ts = reader.GetTypeSpecification(handle);
-        return ts.DecodeSignature(this, genericContext);
-    }
+    public MetaTypeRef GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+        reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
 }
 
 public static class RimWorldSchemaLoader {
@@ -371,18 +271,8 @@ public static class RimWorldSchemaLoader {
 
     // Exact match with Verse.GenTypes.IgnoredNamespaceNames
     private static readonly HashSet<string> IgnoredNamespaces = new(StringComparer.Ordinal) {
-        "RimWorld",
-        "Verse",
-        "LudeonTK",
-        "Verse.AI",
-        "Verse.AI.Group",
-        "Verse.Sound",
-        "Verse.Grammar",
-        "RimWorld.Planet",
-        "RimWorld.BaseGen",
-        "RimWorld.QuestGen",
-        "RimWorld.SketchGen",
-        "System"
+        "RimWorld", "Verse", "LudeonTK", "Verse.AI", "Verse.AI.Group", "Verse.Sound",
+        "Verse.Grammar", "RimWorld.Planet", "RimWorld.BaseGen", "RimWorld.QuestGen", "RimWorld.SketchGen", "System"
     };
 
     private static readonly SchemaType SystemTypeSchema = new() {
@@ -395,47 +285,34 @@ public static class RimWorldSchemaLoader {
     public static RimWorldLoadResult Load(RimWorldEnvironment env) {
         var sw = Stopwatch.StartNew();
 
-        var searchDirs = new List<string>();
-        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void AddSearchDir(string? dir) {
-            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && seenDirs.Add(dir)) {
-                searchDirs.Add(dir);
-            }
-        }
-        AddSearchDir(Path.GetDirectoryName(env.BaseAssemblyPath));
-        foreach (var modDll in env.ModAssemblyPaths) {
-            AddSearchDir(Path.GetDirectoryName(modDll));
-        }
+        var searchDirs = new[] { Path.GetDirectoryName(env.BaseAssemblyPath) }
+            .Concat(env.ModAssemblyPaths.Select(Path.GetDirectoryName))
+            .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Cast<string>()
+            .ToList();
 
-        var ownedResources = new List<IDisposable>(1 + env.ModAssemblyPaths.Count);
         var loadedModules = new List<LoadedModule>(1 + env.ModAssemblyPaths.Count);
+        var ownedResources = new List<IDisposable>(1 + env.ModAssemblyPaths.Count);
         try {
             var baseMod = LoadedModule.TryLoadInMemory(env.BaseAssemblyPath, isMod: false)
                 ?? throw new InvalidDataException($"Assembly has no .NET metadata: {env.BaseAssemblyPath}");
             loadedModules.Add(baseMod);
-            ownedResources.Add(baseMod);
 
             foreach (var modDll in env.ModAssemblyPaths) {
                 try {
-                    var mod = LoadedModule.TryLoadInMemory(modDll, isMod: true);
-                    if (mod is not null) {
-                        loadedModules.Add(mod);
-                        ownedResources.Add(mod);
-                    }
-                } catch {
-                    // Ignore unreadable/non-.NET DLLs in Assemblies/
-                }
+                    if (LoadedModule.TryLoadInMemory(modDll, isMod: true) is { } mod) loadedModules.Add(mod);
+                } catch { /* ignore unreadable/non-.NET DLLs */ }
             }
 
+            ownedResources.AddRange(loadedModules);
             var index = new LazySchemaIndex(loadedModules, searchDirs, ownedResources);
             var (schema, vanillaDefs, modDefs, indexedTypes) = index.BuildRootSchema();
             sw.Stop();
-
             return new RimWorldLoadResult(schema, vanillaDefs, modDefs, indexedTypes, sw.Elapsed, ownedResources);
         } catch {
-            foreach (var resource in ownedResources) {
-                resource.Dispose();
-            }
+            foreach (var m in loadedModules) m.Dispose();
+            foreach (var r in ownedResources) r.Dispose();
             throw;
         }
     }
@@ -453,114 +330,66 @@ public static class RimWorldSchemaLoader {
         private readonly Dictionary<string, SchemaType> _enumCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyList<SubclassCandidate>> _subclassesCache = new(StringComparer.Ordinal);
         private readonly Dictionary<string, bool> _customLoaderCache = new(StringComparer.Ordinal);
-        private readonly Dictionary<TypeEntry, Dictionary<string, string>> _ownCtorDefaultsCache = new();
-        private readonly Dictionary<TypeEntry, (ConstantTypeCode UnderlyingType, Dictionary<long, string> Map)> _enumValueNameCache = new();
+        private readonly Dictionary<TypeEntry, Dictionary<string, string>> _ownCtorDefaultsCache = [];
+        private readonly Dictionary<TypeEntry, (ConstantTypeCode UnderlyingType, Dictionary<long, string> Map)> _enumValueNameCache = [];
 
-        public LazySchemaIndex(
-            List<LoadedModule> modules,
-            IReadOnlyList<string> searchDirs,
-            List<IDisposable> ownedResources) {
+        public LazySchemaIndex(List<LoadedModule> modules, IReadOnlyList<string> searchDirs, List<IDisposable> ownedResources) {
             _searchDirs = searchDirs;
             _ownedResources = ownedResources;
-            var estimatedTypes = 0;
-            foreach (var m in modules) {
-                estimatedTypes += m.Reader.TypeDefinitions.Count;
-            }
-
-            _typesByFullName = new Dictionary<string, TypeEntry>(estimatedTypes, StringComparer.Ordinal);
-            _typesByXmlName = new Dictionary<string, TypeEntry>(estimatedTypes * 2, StringComparer.OrdinalIgnoreCase);
-            _directSubclasses = new Dictionary<string, List<TypeEntry>>(estimatedTypes / 4 + 64, StringComparer.Ordinal);
+            var estimated = modules.Sum(m => m.Reader.TypeDefinitions.Count);
+            _typesByFullName = new Dictionary<string, TypeEntry>(estimated, StringComparer.Ordinal);
+            _typesByXmlName = new Dictionary<string, TypeEntry>(estimated * 2, StringComparer.OrdinalIgnoreCase);
+            _directSubclasses = new Dictionary<string, List<TypeEntry>>(estimated / 4 + 64, StringComparer.Ordinal);
 
             foreach (var module in modules) {
-                var reader = module.Reader;
-                var compilerGenerated = module.CollectCompilerGeneratedTypeHandles();
+                foreach (var tdh in module.Reader.TypeDefinitions) {
+                    var entry = TryCreateTypeEntry(module, tdh);
+                    if (entry is null) continue;
 
-                foreach (var tdh in reader.TypeDefinitions) {
-                    if (compilerGenerated.Contains(tdh)) continue;
+                    _typesByFullName[entry.FullName] = entry;
+                    _typesByXmlName.TryAdd(entry.FullName, entry);
+                    if (entry.XmlName != entry.FullName) _typesByXmlName.TryAdd(entry.XmlName, entry);
 
-                    var td = reader.GetTypeDefinition(tdh);
-                    var (fullName, simpleName) = module.GetTypeDefName(tdh);
-                    if (simpleName.Length > 0 && simpleName[0] == '<') continue;
-
-                    // Skip types nested inside compiler-generated types (matches Cecil Flatten + ShouldSkipType)
-                    if (td.IsNested && HasSkippedDeclaringType(reader, td, compilerGenerated)) {
-                        continue;
-                    }
-
-                    var ns = td.IsNested ? "" : module.GetCachedNamespace(td.Namespace);
-                    var xmlName = (ns.Length == 0 || IgnoredNamespaces.Contains(ns))
-                        ? simpleName
-                        : fullName;
-
-                    var (baseFull, baseSimple) = module.ResolveBaseTypeName(td.BaseType);
-                    var attrs = td.Attributes;
-
-                    var entry = new TypeEntry {
-                        Module = module,
-                        Handle = tdh,
-                        Name = simpleName,
-                        FullName = fullName,
-                        XmlName = xmlName,
-                        BaseTypeFullName = baseFull,
-                        BaseTypeSimpleName = baseSimple,
-                        IsAbstract = (attrs & TypeAttributes.Abstract) != 0,
-                        IsInterface = (attrs & TypeAttributes.Interface) != 0,
-                        IsEnum = baseFull == "System.Enum",
-                        HasGenericParameters = td.GetGenericParameters().Count > 0
-                    };
-
-                    _typesByFullName[fullName] = entry;
-                    _typesByXmlName.TryAdd(fullName, entry);
-                    if (xmlName != fullName) {
-                        _typesByXmlName.TryAdd(xmlName, entry);
-                    }
-
-                    if (baseFull is not null &&
-                        baseFull != "System.Object" &&
-                        baseFull != "System.ValueType" &&
-                        baseFull != "System.Enum") {
-                        if (!_directSubclasses.TryGetValue(baseFull, out var children)) {
-                            children = [];
-                            _directSubclasses[baseFull] = children;
+                    if (entry.BaseTypeFullName is not null and not ("System.ValueType" or "System.Enum")) {
+                        if (!_directSubclasses.TryGetValue(entry.BaseTypeFullName, out var children)) {
+                            _directSubclasses[entry.BaseTypeFullName] = children = [];
                         }
                         children.Add(entry);
                     }
                 }
             }
 
-            // Precompute all Verse.Def subclasses via BFS on _directSubclasses (< 0.1ms)
-            PopulateDefTypeSet();
-        }
-
-        private static bool HasSkippedDeclaringType(
-            MetadataReader reader,
-            TypeDefinition td,
-            HashSet<TypeDefinitionHandle> compilerGenerated) {
-            var cur = td;
-            while (cur.IsNested) {
-                var declHandle = cur.GetDeclaringType();
-                if (compilerGenerated.Contains(declHandle)) return true;
-                cur = reader.GetTypeDefinition(declHandle);
-                var declName = reader.GetString(cur.Name);
-                if (declName.Length > 0 && declName[0] == '<') return true;
-            }
-            return false;
-        }
-
-        private void PopulateDefTypeSet() {
+            // BFS all Verse.Def subclasses
             var queue = new Queue<string>();
             _defTypeFullNames.Add(DefFullName);
             queue.Enqueue(DefFullName);
-
             while (queue.Count > 0) {
-                var current = queue.Dequeue();
-                if (!_directSubclasses.TryGetValue(current, out var children)) continue;
+                if (!_directSubclasses.TryGetValue(queue.Dequeue(), out var children)) continue;
                 foreach (var child in children) {
-                    if (_defTypeFullNames.Add(child.FullName)) {
-                        queue.Enqueue(child.FullName);
-                    }
+                    if (_defTypeFullNames.Add(child.FullName)) queue.Enqueue(child.FullName);
                 }
             }
+        }
+
+        private static TypeEntry? TryCreateTypeEntry(LoadedModule module, TypeDefinitionHandle tdh) {
+            var (fullName, simpleName) = module.GetTypeDefName(tdh);
+            // Compiler-generated types (closures, async state machines, <Module>, and anything nested inside them) contain '<'
+            if (fullName.Contains('<')) return null;
+
+            var td = module.Reader.GetTypeDefinition(tdh);
+            var ns = td.IsNested ? "" : module.GetCachedNamespace(td.Namespace);
+            var xmlName = (ns.Length == 0 || IgnoredNamespaces.Contains(ns)) ? simpleName : fullName;
+            var (baseFull, baseSimple) = module.ResolveBaseTypeName(td.BaseType);
+            var isEnum = baseFull == "System.Enum";
+            if (baseFull == "System.Object") (baseFull, baseSimple) = (null, null);
+            var attrs = td.Attributes;
+
+            return new TypeEntry(
+                module, tdh, simpleName, fullName, xmlName, baseFull, baseSimple,
+                IsAbstract: (attrs & TypeAttributes.Abstract) != 0,
+                IsInterface: (attrs & TypeAttributes.Interface) != 0,
+                IsEnum: isEnum,
+                HasGenericParameters: td.GetGenericParameters().Count > 0);
         }
 
         public (SchemaRegistry Schema, int VanillaDefs, int ModDefs, int IndexedTypes) BuildRootSchema() {
@@ -577,64 +406,47 @@ public static class RimWorldSchemaLoader {
                 IgnoreUnrecognizedRoots = true
             };
 
-            var defTypes = new List<TypeEntry>(_defTypeFullNames.Count);
-            foreach (var defFullName in _defTypeFullNames) {
-                if (_typesByFullName.TryGetValue(defFullName, out var entry) &&
-                    !entry.IsAbstract && !entry.IsInterface) {
-                    defTypes.Add(entry);
-                }
-            }
+            var defTypes = _defTypeFullNames
+                .Select(fn => _typesByFullName.GetValueOrDefault(fn))
+                .Where(e => e is { IsAbstract: false, IsInterface: false })
+                .Cast<TypeEntry>()
+                .OrderBy(e => e.IsMod ? 0 : 1)
+                .ThenBy(e => e.XmlName, StringComparer.Ordinal)
+                .ToList();
 
-            defTypes.Sort((a, b) => {
-                var modCmp = (a.IsMod ? 0 : 1).CompareTo(b.IsMod ? 0 : 1);
-                return modCmp != 0 ? modCmp : string.CompareOrdinal(a.XmlName, b.XmlName);
-            });
-
-            var vanillaDefs = 0;
-            var modDefs = 0;
-
+            int vanillaDefs = 0, modDefs = 0;
             foreach (var defEntry in defTypes) {
                 var schemaType = GetOrCreateObjectType(defEntry);
-                rootDefsType.WithField(
-                    defEntry.XmlName,
-                    schemaType,
-                    description: schemaType.Description,
-                    declaringType: "Defs",
-                    isFromMod: defEntry.IsMod);
-
-                if (defEntry.IsMod) modDefs++;
-                else vanillaDefs++;
+                rootDefsType.WithField(defEntry.XmlName, schemaType, description: schemaType.Description,
+                    declaringType: "Defs", isFromMod: defEntry.IsMod);
+                if (defEntry.IsMod) modDefs++; else vanillaDefs++;
             }
 
             return (registry, vanillaDefs, modDefs, _typesByFullName.Count);
         }
 
         private IReadOnlyList<SubclassCandidate> FindConcreteSubclasses(string baseFullName) {
-            if (_subclassesCache.TryGetValue(baseFullName, out var cached)) {
-                return cached;
-            }
+            if (_subclassesCache.TryGetValue(baseFullName, out var cached)) return cached;
 
             var results = new List<SubclassCandidate>();
             var visited = new HashSet<string>(StringComparer.Ordinal) { baseFullName };
             var queue = new Queue<string>();
             queue.Enqueue(baseFullName);
 
-            if (_typesByFullName.TryGetValue(baseFullName, out var selfEntry) &&
-                !selfEntry.IsAbstract && !selfEntry.IsInterface && !selfEntry.HasGenericParameters) {
-                results.Add(ToSubclassCandidate(selfEntry));
+            void TryAdd(TypeEntry e) {
+                if (!e.IsAbstract && !e.IsInterface && !e.HasGenericParameters) {
+                    results.Add(new SubclassCandidate(e.XmlName, e.BaseTypeSimpleName, e.Module.AssemblyName, e.IsMod));
+                }
             }
 
-            while (queue.Count > 0) {
-                var current = queue.Dequeue();
-                if (!_directSubclasses.TryGetValue(current, out var children)) continue;
+            if (_typesByFullName.TryGetValue(baseFullName, out var self)) TryAdd(self);
 
+            while (queue.Count > 0) {
+                if (!_directSubclasses.TryGetValue(queue.Dequeue(), out var children)) continue;
                 foreach (var child in children) {
                     if (!visited.Add(child.FullName)) continue;
                     queue.Enqueue(child.FullName);
-
-                    if (!child.IsAbstract && !child.IsInterface && !child.HasGenericParameters) {
-                        results.Add(ToSubclassCandidate(child));
-                    }
+                    TryAdd(child);
                 }
             }
 
@@ -642,239 +454,132 @@ public static class RimWorldSchemaLoader {
                 var modCmp = (a.IsFromMod ? 0 : 1).CompareTo(b.IsFromMod ? 0 : 1);
                 return modCmp != 0 ? modCmp : string.CompareOrdinal(a.XmlName, b.XmlName);
             });
-
-            _subclassesCache[baseFullName] = results;
-            return results;
+            return _subclassesCache[baseFullName] = results;
         }
 
-        private static SubclassCandidate ToSubclassCandidate(TypeEntry entry) => new(
-            entry.XmlName,
-            entry.BaseTypeFullName is not null and not "System.Object" ? entry.BaseTypeSimpleName : null,
-            entry.Module.AssemblyName,
-            entry.IsMod);
+        private SchemaType? ResolveByXmlName(string name) =>
+            _typesByXmlName.TryGetValue(name, out var entry)
+                ? (entry.IsEnum ? GetOrCreateEnumType(entry) : GetOrCreateObjectType(entry))
+                : null;
 
-        private SchemaType? ResolveByXmlName(string name) {
-            if (!_typesByXmlName.TryGetValue(name, out var entry)) {
-                return null;
-            }
-
-            return entry.IsEnum
-                ? GetOrCreateEnumType(entry)
-                : GetOrCreateObjectType(entry);
-        }
-
-        private TypeEntry? ResolveByFullName(string fullName) {
-            if (_typesByFullName.TryGetValue(fullName, out var entry)) return entry;
-            if (_externalTypesByFullName.TryGetValue(fullName, out var ext)) return ext;
-            return null;
-        }
+        private TypeEntry? ResolveByFullName(string fullName) =>
+            _typesByFullName.GetValueOrDefault(fullName) ?? _externalTypesByFullName.GetValueOrDefault(fullName);
 
         private TypeEntry? ResolveTypeRef(MetaTypeRef typeRef) {
-            if (_typesByFullName.TryGetValue(typeRef.FullName, out var entry)) {
-                return entry;
+            if (ResolveByFullName(typeRef.FullName) is { } found) return found;
+            if (!string.IsNullOrWhiteSpace(typeRef.AssemblyName) && TryLoadExternalModule(typeRef.AssemblyName)) {
+                return _externalTypesByFullName.GetValueOrDefault(typeRef.FullName);
             }
-
-            if (_externalTypesByFullName.TryGetValue(typeRef.FullName, out var ext)) {
-                return ext;
-            }
-
-            if (string.IsNullOrWhiteSpace(typeRef.AssemblyName)) {
-                return null;
-            }
-
-            if (TryLoadExternalModule(typeRef.AssemblyName)) {
-                return _externalTypesByFullName.TryGetValue(typeRef.FullName, out var loaded) ? loaded : null;
-            }
-
             return null;
         }
 
         private bool TryLoadExternalModule(string assemblyName) {
-            if (_externalModules.TryGetValue(assemblyName, out var existing)) {
-                return existing is not null;
-            }
+            if (_externalModules.TryGetValue(assemblyName, out var existing)) return existing is not null;
 
             LoadedModule? loaded = null;
             foreach (var dir in _searchDirs) {
                 var candidate = Path.Combine(dir, assemblyName + ".dll");
                 if (!File.Exists(candidate)) continue;
-                try {
-                    loaded = LoadedModule.TryLoadInMemory(candidate, isMod: false);
-                    if (loaded is not null) break;
-                } catch {
-                    // Ignore unreadable DLL
-                }
+                try { loaded = LoadedModule.TryLoadInMemory(candidate, isMod: false); if (loaded is not null) break; }
+                catch { /* ignore unreadable DLL */ }
             }
 
             _externalModules[assemblyName] = loaded;
             if (loaded is null) return false;
 
             _ownedResources.Add(loaded);
-            var reader = loaded.Reader;
-            foreach (var tdh in reader.TypeDefinitions) {
-                var td = reader.GetTypeDefinition(tdh);
-                var (fullName, simpleName) = loaded.GetTypeDefName(tdh);
-                if (simpleName.Length > 0 && simpleName[0] == '<') continue;
-
-                var ns = td.IsNested ? "" : loaded.GetCachedNamespace(td.Namespace);
-                var xmlName = (ns.Length == 0 || IgnoredNamespaces.Contains(ns)) ? simpleName : fullName;
-                var (baseFull, baseSimple) = loaded.ResolveBaseTypeName(td.BaseType);
-                var attrs = td.Attributes;
-
-                _externalTypesByFullName.TryAdd(fullName, new TypeEntry {
-                    Module = loaded,
-                    Handle = tdh,
-                    Name = simpleName,
-                    FullName = fullName,
-                    XmlName = xmlName,
-                    BaseTypeFullName = baseFull,
-                    BaseTypeSimpleName = baseSimple,
-                    IsAbstract = (attrs & TypeAttributes.Abstract) != 0,
-                    IsInterface = (attrs & TypeAttributes.Interface) != 0,
-                    IsEnum = baseFull == "System.Enum",
-                    HasGenericParameters = td.GetGenericParameters().Count > 0
-                });
+            foreach (var tdh in loaded.Reader.TypeDefinitions) {
+                if (TryCreateTypeEntry(loaded, tdh) is { } entry) {
+                    _externalTypesByFullName.TryAdd(entry.FullName, entry);
+                }
             }
-
             return true;
         }
 
         private SchemaType GetOrCreateObjectType(TypeEntry entry) {
-            if (_objectCache.TryGetValue(entry.FullName, out var cached)) {
-                return cached;
-            }
+            if (_objectCache.TryGetValue(entry.FullName, out var cached)) return cached;
 
-            if (HasCustomLoader(entry)) {
-                var opaque = new SchemaType {
+            var schemaType = HasCustomLoader(entry)
+                ? new SchemaType {
                     Name = entry.XmlName,
                     FullName = entry.FullName,
                     BaseTypeName = entry.BaseTypeSimpleName,
                     AssemblyName = entry.Module.AssemblyName,
                     Kind = SchemaTypeKind.Opaque,
                     Description = "Uses custom XML loader (`LoadDataFromXmlCustom`)."
+                }
+                : new SchemaType(target => PopulateObjectFields(target, entry)) {
+                    Name = entry.XmlName,
+                    FullName = entry.FullName,
+                    BaseTypeName = entry.BaseTypeSimpleName,
+                    AssemblyName = entry.Module.AssemblyName,
+                    Kind = SchemaTypeKind.Object
                 };
-                _objectCache[entry.FullName] = opaque;
-                return opaque;
-            }
 
-            var schemaType = new SchemaType(target => PopulateObjectFields(target, entry)) {
-                Name = entry.XmlName,
-                FullName = entry.FullName,
-                BaseTypeName = entry.BaseTypeFullName is not null and not "System.Object" ? entry.BaseTypeSimpleName : null,
-                AssemblyName = entry.Module.AssemblyName,
-                Kind = SchemaTypeKind.Object
-            };
-
-            _objectCache[entry.FullName] = schemaType;
-            return schemaType;
+            return _objectCache[entry.FullName] = schemaType;
         }
 
         private void PopulateObjectFields(SchemaType schemaType, TypeEntry entry) {
-            // Walk base chain once (base-first) for both ctor defaults and fields; cap depth against malformed circular DLLs
             var chain = new List<TypeEntry>(8);
-            for (var cur = entry; cur is not null && cur.FullName != "System.Object" && chain.Count < 64;) {
+            for (var cur = entry; cur is not null && chain.Count < 64;) {
                 chain.Add(cur);
                 cur = cur.BaseTypeFullName is not null ? ResolveByFullName(cur.BaseTypeFullName) : null;
             }
 
             var ctorDefaults = new Dictionary<string, string>(StringComparer.Ordinal);
-            var fieldsByName = new Dictionary<string, (LoadedModule Module, FieldDefinitionHandle FieldHandle, TypeEntry DeclaringType)>(StringComparer.Ordinal);
+            var fieldsByName = new Dictionary<string, (LoadedModule Module, FieldDefinitionHandle Handle, TypeEntry Declaring)>(StringComparer.Ordinal);
 
             for (var i = chain.Count - 1; i >= 0; i--) {
                 var current = chain[i];
-                var ownDefaults = GetOrExtractOwnCtorDefaults(current);
-                foreach (var (k, v) in ownDefaults) {
-                    ctorDefaults[k] = v;
-                }
+                foreach (var (k, v) in GetOrExtractOwnCtorDefaults(current)) ctorDefaults[k] = v;
 
                 var module = current.Module;
                 var reader = module.Reader;
-                var td = reader.GetTypeDefinition(current.Handle);
-
-                foreach (var fh in td.GetFields()) {
+                foreach (var fh in reader.GetTypeDefinition(current.Handle).GetFields()) {
                     var fd = reader.GetFieldDefinition(fh);
-                    var attrs = fd.Attributes;
-                    if ((attrs & (FieldAttributes.Static | FieldAttributes.Literal)) != 0) continue;
+                    if ((fd.Attributes & (FieldAttributes.Static | FieldAttributes.Literal)) != 0) continue;
 
                     var fieldName = reader.GetString(fd.Name);
-                    if (fieldName.Contains('<') || fieldName.Contains('>')) continue;
-
-                    if (ShouldSkipFieldByAttributes(module, fd)) continue;
+                    if (fieldName.Contains('<') || fieldName.Contains('>') || ShouldSkipField(module, fd)) continue;
 
                     fieldsByName[fieldName] = (module, fh, current);
                 }
             }
 
-            foreach (var (fieldName, (module, fh, declaringType)) in fieldsByName) {
-                var reader = module.Reader;
-                var fd = reader.GetFieldDefinition(fh);
+            foreach (var (fieldName, (module, fh, declaring)) in fieldsByName) {
+                var fd = module.Reader.GetFieldDefinition(fh);
                 var fieldMetaType = fd.DecodeSignature(module.SignatureProvider, null);
                 var fieldSchemaType = ConvertFieldType(fieldMetaType);
                 var defaultVal = ResolveFieldDefault(fieldName, fieldMetaType, fieldSchemaType, ctorDefaults);
 
                 var field = new SchemaField(
-                    fieldName,
-                    fieldSchemaType,
-                    defaultVal,
-                    Description: null,
-                    DeclaringType: declaringType.Name,
-                    IsFromMod: entry.IsMod && ReferenceEquals(declaringType, entry));
-
+                    fieldName, fieldSchemaType, defaultVal, Description: null,
+                    DeclaringType: declaring.Name, IsFromMod: entry.IsMod && ReferenceEquals(declaring, entry));
                 schemaType.Fields[fieldName] = field;
 
-                if (module.LoadAliasAttrCtors.Count > 0) {
-                    AddLoadAliases(module, fd, schemaType, field);
-                }
+                if (module.LoadAliasAttrCtors.Count > 0) AddLoadAliases(module, fd, schemaType, field);
             }
         }
 
         private Dictionary<string, string> GetOrExtractOwnCtorDefaults(TypeEntry entry) {
-            if (_ownCtorDefaultsCache.TryGetValue(entry, out var cached)) {
-                return cached;
-            }
-
+            if (_ownCtorDefaultsCache.TryGetValue(entry, out var cached)) return cached;
             var own = new Dictionary<string, string>(StringComparer.Ordinal);
-            var td = entry.Module.Reader.GetTypeDefinition(entry.Handle);
             CtorDefaultExtractor.ExtractOwnDefaults(
-                entry.Module,
-                td,
-                ResolveTypeRef,
-                FormatEnumValue,
-                own);
-
-            _ownCtorDefaultsCache[entry] = own;
-            return own;
+                entry.Module, entry.Module.Reader.GetTypeDefinition(entry.Handle), ResolveTypeRef, FormatEnumValue, own);
+            return _ownCtorDefaultsCache[entry] = own;
         }
 
-        private static bool ShouldSkipFieldByAttributes(LoadedModule module, FieldDefinition fd) {
+        private static bool ShouldSkipField(LoadedModule module, FieldDefinition fd) {
+            if (module.UnsavedAttrCtors.Count == 0) return false;
             var reader = module.Reader;
-            var hasCompilerGen = module.CompilerGeneratedAttrCtors.Count > 0;
-            var hasUnsaved = module.UnsavedAttrCtors.Count > 0;
-            if (!hasCompilerGen && !hasUnsaved) return false;
-
             foreach (var cah in fd.GetCustomAttributes()) {
                 var ca = reader.GetCustomAttribute(cah);
-                if (hasCompilerGen && module.CompilerGeneratedAttrCtors.Contains(ca.Constructor)) {
-                    return true;
-                }
-
-                if (hasUnsaved && module.UnsavedAttrCtors.Contains(ca.Constructor)) {
-                    // [Unsaved(true)] sets allowLoading = true
-                    if (!IsUnsavedAllowLoadingTrue(reader, ca)) {
-                        return true;
-                    }
-                }
+                if (!module.UnsavedAttrCtors.Contains(ca.Constructor)) continue;
+                // [Unsaved(true)] sets allowLoading = true
+                var blob = reader.GetBlobReader(ca.Value);
+                if (blob.Length < 3 || blob.ReadUInt16() != 0x0001 || blob.ReadByte() != 1) return true;
             }
-
             return false;
-        }
-
-        private static bool IsUnsavedAllowLoadingTrue(MetadataReader reader, CustomAttribute ca) {
-            var blob = reader.GetBlobReader(ca.Value);
-            if (blob.Length < 3) return false;
-            var prolog = blob.ReadUInt16();
-            if (prolog != 0x0001) return false;
-            return blob.ReadByte() == 1;
         }
 
         private static void AddLoadAliases(LoadedModule module, FieldDefinition fd, SchemaType schemaType, SchemaField field) {
@@ -882,43 +587,27 @@ public static class RimWorldSchemaLoader {
             foreach (var cah in fd.GetCustomAttributes()) {
                 var ca = reader.GetCustomAttribute(cah);
                 if (!module.LoadAliasAttrCtors.Contains(ca.Constructor)) continue;
-
                 var blob = reader.GetBlobReader(ca.Value);
-                if (blob.Length < 3) continue;
-                if (blob.ReadUInt16() != 0x0001) continue;
-                var alias = blob.ReadSerializedString();
-                if (!string.IsNullOrWhiteSpace(alias)) {
+                if (blob.Length >= 3 && blob.ReadUInt16() == 0x0001 &&
+                    blob.ReadSerializedString() is { } alias && !string.IsNullOrWhiteSpace(alias)) {
                     schemaType.Aliases.TryAdd(alias, field);
                 }
             }
         }
 
         private SchemaType ConvertFieldType(MetaTypeRef typeRef) {
-            // Unwrap Nullable<T>
-            if (typeRef.IsNullable) {
-                return ConvertFieldType(typeRef.GenericArguments![0]);
-            }
-
-            // Arrays -> List<T>
+            if (typeRef.IsNullable) return ConvertFieldType(typeRef.GenericArguments![0]);
             if (typeRef.Kind == MetaTypeKind.Array && typeRef.ElementType is not null) {
                 return SchemaType.ListOf(ConvertFieldType(typeRef.ElementType));
             }
-
-            // Generic collections
-            if (typeRef.Kind == MetaTypeKind.GenericInstance && typeRef.ElementType is not null && typeRef.GenericArguments is not null) {
-                var elemFullName = typeRef.ElementType.FullName;
-                if (elemFullName is
-                        "System.Collections.Generic.List`1" or
-                        "System.Collections.Generic.HashSet`1" or
-                        "System.Collections.Generic.IList`1" or
-                        "System.Collections.Generic.IEnumerable`1" &&
+            if (typeRef is { Kind: MetaTypeKind.GenericInstance, ElementType: not null, GenericArguments: not null }) {
+                var elemFull = typeRef.ElementType.FullName;
+                if (elemFull is "System.Collections.Generic.List`1" or "System.Collections.Generic.HashSet`1"
+                    or "System.Collections.Generic.IList`1" or "System.Collections.Generic.IEnumerable`1" &&
                     typeRef.GenericArguments.Length == 1) {
                     return SchemaType.ListOf(ConvertFieldType(typeRef.GenericArguments[0]));
                 }
-
-                if (elemFullName is
-                    "System.Collections.Generic.Dictionary`2" or
-                    "System.Collections.Generic.IDictionary`2") {
+                if (elemFull is "System.Collections.Generic.Dictionary`2" or "System.Collections.Generic.IDictionary`2") {
                     return SchemaType.Opaque(FormatGenericName(typeRef), "Dictionary element.");
                 }
             }
@@ -927,76 +616,33 @@ public static class RimWorldSchemaLoader {
                 return typeRef.PrimitiveType switch {
                     PrimitiveTypeCode.String => SchemaType.String,
                     PrimitiveTypeCode.Boolean => SchemaType.Bool,
-                    PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or
-                    PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 or
-                    PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or
-                    PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 => SchemaType.Int,
+                    PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16
+                        or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 => SchemaType.Int,
                     PrimitiveTypeCode.Single or PrimitiveTypeCode.Double => SchemaType.Float,
                     _ => SchemaType.Opaque(typeRef.SimpleName)
                 };
             }
 
             var fullName = typeRef.FullName;
-            switch (fullName) {
-                case "System.String":
-                case "Verse.TaggedString":
-                    return SchemaType.String;
-                case "System.Type":
-                    return SystemTypeSchema;
-                case "System.Boolean":
-                    return SchemaType.Bool;
-                case "System.Int32":
-                case "System.Int64":
-                case "System.Int16":
-                case "System.SByte":
-                case "System.UInt32":
-                case "System.UInt64":
-                case "System.UInt16":
-                case "System.Byte":
-                    return SchemaType.Int;
-                case "System.Single":
-                case "System.Double":
-                case "System.Decimal":
-                    return SchemaType.Float;
-            }
-
-            if (fullName.StartsWith("UnityEngine.", StringComparison.Ordinal) ||
-                fullName.StartsWith("System.", StringComparison.Ordinal)) {
+            if (fullName is "Verse.TaggedString" or "System.String") return SchemaType.String;
+            if (fullName == "System.Type") return SystemTypeSchema;
+            if (fullName == "System.Decimal") return SchemaType.Float;
+            if (fullName.StartsWith("UnityEngine.", StringComparison.Ordinal) || fullName.StartsWith("System.", StringComparison.Ordinal)) {
                 return SchemaType.Opaque(typeRef.SimpleName);
             }
 
             var resolved = ResolveTypeRef(typeRef);
-            if (resolved is null) {
-                return SchemaType.Opaque(typeRef.SimpleName);
-            }
-
-            if (resolved.IsEnum) {
-                return GetOrCreateEnumType(resolved);
-            }
-
-            if (_defTypeFullNames.Contains(resolved.FullName)) {
-                return SchemaType.DefRef(resolved.XmlName, resolved.FullName);
-            }
-
-            if (resolved.IsInterface || resolved.HasGenericParameters) {
+            if (resolved is null) return SchemaType.Opaque(typeRef.SimpleName);
+            if (resolved.IsEnum) return GetOrCreateEnumType(resolved);
+            if (_defTypeFullNames.Contains(resolved.FullName)) return SchemaType.DefRef(resolved.XmlName, resolved.FullName);
+            if (resolved.IsInterface || resolved.HasGenericParameters || IsParseHelperScalar(resolved.FullName)) {
                 return SchemaType.Opaque(resolved.Name);
             }
-
-            if (HasCustomLoader(resolved)) {
-                return SchemaType.Opaque(resolved.XmlName, "Uses custom XML loader (`LoadDataFromXmlCustom`).");
-            }
-
-            if (IsParseHelperScalar(resolved.FullName)) {
-                return SchemaType.Opaque(resolved.Name);
-            }
-
             return GetOrCreateObjectType(resolved);
         }
 
         private SchemaType GetOrCreateEnumType(TypeEntry enumEntry) {
-            if (_enumCache.TryGetValue(enumEntry.FullName, out var cached)) {
-                return cached;
-            }
+            if (_enumCache.TryGetValue(enumEntry.FullName, out var cached)) return cached;
 
             var module = enumEntry.Module;
             var reader = module.Reader;
@@ -1005,138 +651,88 @@ public static class RimWorldSchemaLoader {
             var values = new List<string>();
             foreach (var fh in td.GetFields()) {
                 var fd = reader.GetFieldDefinition(fh);
-                if ((fd.Attributes & (FieldAttributes.Static | FieldAttributes.HasDefault)) ==
-                    (FieldAttributes.Static | FieldAttributes.HasDefault)) {
-                    values.Add(reader.GetString(fd.Name));
-                }
+                if (IsEnumConstant(fd.Attributes)) values.Add(reader.GetString(fd.Name));
             }
 
-            var isFlags = false;
-            if (module.FlagsAttrCtors.Count > 0) {
-                foreach (var cah in td.GetCustomAttributes()) {
-                    if (module.FlagsAttrCtors.Contains(reader.GetCustomAttribute(cah).Constructor)) {
-                        isFlags = true;
-                        break;
-                    }
-                }
-            }
+            var isFlags = module.FlagsAttrCtors.Count > 0 &&
+                          td.GetCustomAttributes().Any(cah => module.FlagsAttrCtors.Contains(reader.GetCustomAttribute(cah).Constructor));
 
-            var schemaType = new SchemaType {
+            return _enumCache[enumEntry.FullName] = new SchemaType {
                 Name = enumEntry.Name,
                 FullName = enumEntry.FullName,
                 Kind = SchemaTypeKind.Enum,
                 EnumValues = values.ToArray(),
                 IsFlagsEnum = isFlags
             };
-
-            _enumCache[enumEntry.FullName] = schemaType;
-            return schemaType;
         }
 
         private string? FormatEnumValue(TypeEntry enumEntry, long rawValue) {
             if (!_enumValueNameCache.TryGetValue(enumEntry, out var cached)) {
                 var map = new Dictionary<long, string>();
-                var underlyingType = ConstantTypeCode.Int32;
+                var underlying = ConstantTypeCode.Int32;
                 var reader = enumEntry.Module.Reader;
-                var td = reader.GetTypeDefinition(enumEntry.Handle);
-
-                foreach (var fh in td.GetFields()) {
+                foreach (var fh in reader.GetTypeDefinition(enumEntry.Handle).GetFields()) {
                     var fd = reader.GetFieldDefinition(fh);
-                    if ((fd.Attributes & (FieldAttributes.Static | FieldAttributes.HasDefault)) !=
-                        (FieldAttributes.Static | FieldAttributes.HasDefault)) {
-                        continue;
-                    }
-
+                    if (!IsEnumConstant(fd.Attributes)) continue;
                     var ch = fd.GetDefaultValue();
                     if (ch.IsNil) continue;
 
                     var constant = reader.GetConstant(ch);
-                    underlyingType = constant.TypeCode;
+                    underlying = constant.TypeCode;
                     var blob = reader.GetBlobReader(constant.Value);
-                    if (TryReadConstantInt64(constant.TypeCode, ref blob, out var val)) {
+                    if (TryReadConstantInt64(constant.TypeCode, ref blob) is { } val) {
                         map.TryAdd(val, reader.GetString(fd.Name));
                     }
                 }
-
-                cached = (underlyingType, map);
-                _enumValueNameCache[enumEntry] = cached;
+                _enumValueNameCache[enumEntry] = cached = (underlying, map);
             }
 
-            // Normalize IL ldc.i4 (sign-extended int32) for unsigned underlying enum types (e.g. uint with bit 31 set)
             var normalized = cached.UnderlyingType switch {
                 ConstantTypeCode.Byte => unchecked((byte)rawValue),
                 ConstantTypeCode.UInt16 => unchecked((ushort)rawValue),
                 ConstantTypeCode.UInt32 => unchecked((uint)rawValue),
                 _ => rawValue
             };
-
-            return cached.Map.TryGetValue(normalized, out var name) ? name : null;
+            return cached.Map.GetValueOrDefault(normalized);
         }
 
-        private static bool TryReadConstantInt64(ConstantTypeCode typeCode, ref BlobReader blob, out long value) {
-            switch (typeCode) {
-                case ConstantTypeCode.SByte: value = blob.ReadSByte(); return true;
-                case ConstantTypeCode.Byte: value = blob.ReadByte(); return true;
-                case ConstantTypeCode.Int16: value = blob.ReadInt16(); return true;
-                case ConstantTypeCode.UInt16: value = blob.ReadUInt16(); return true;
-                case ConstantTypeCode.Int32: value = blob.ReadInt32(); return true;
-                case ConstantTypeCode.UInt32: value = blob.ReadUInt32(); return true;
-                case ConstantTypeCode.Int64: value = blob.ReadInt64(); return true;
-                case ConstantTypeCode.UInt64: value = unchecked((long)blob.ReadUInt64()); return true;
-                default: value = 0; return false;
-            }
-        }
+        private static bool IsEnumConstant(FieldAttributes attrs) =>
+            (attrs & (FieldAttributes.Static | FieldAttributes.HasDefault)) == (FieldAttributes.Static | FieldAttributes.HasDefault);
 
-        private string? ResolveFieldDefault(
-            string fieldName,
-            MetaTypeRef fieldMetaType,
-            SchemaType fieldSchemaType,
-            Dictionary<string, string> ctorDefaults) {
-            if (fieldSchemaType.Kind is not (SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool
-                or SchemaTypeKind.Enum or SchemaTypeKind.String)) {
+        private static long? TryReadConstantInt64(ConstantTypeCode typeCode, ref BlobReader blob) => typeCode switch {
+            ConstantTypeCode.SByte => blob.ReadSByte(),
+            ConstantTypeCode.Byte => blob.ReadByte(),
+            ConstantTypeCode.Int16 => blob.ReadInt16(),
+            ConstantTypeCode.UInt16 => blob.ReadUInt16(),
+            ConstantTypeCode.Int32 => blob.ReadInt32(),
+            ConstantTypeCode.UInt32 => blob.ReadUInt32(),
+            ConstantTypeCode.Int64 => blob.ReadInt64(),
+            ConstantTypeCode.UInt64 => unchecked((long)blob.ReadUInt64()),
+            _ => null
+        };
+
+        private string? ResolveFieldDefault(string fieldName, MetaTypeRef fieldMetaType, SchemaType fieldSchemaType, Dictionary<string, string> ctorDefaults) {
+            if (fieldSchemaType.Kind is not (SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool or SchemaTypeKind.Enum or SchemaTypeKind.String)) {
                 return null;
             }
-
-            if (ctorDefaults.TryGetValue(fieldName, out var explicitDefault)) {
-                return explicitDefault;
-            }
-
-            if (fieldSchemaType.Kind is SchemaTypeKind.Int or SchemaTypeKind.Float or SchemaTypeKind.Bool
-                or SchemaTypeKind.Enum) {
-                return CtorDefaultExtractor.GetClrDefault(fieldMetaType, ResolveTypeRef, FormatEnumValue);
-            }
-
-            return null;
+            if (ctorDefaults.TryGetValue(fieldName, out var explicitDefault)) return explicitDefault;
+            return fieldSchemaType.Kind != SchemaTypeKind.String
+                ? CtorDefaultExtractor.GetClrDefault(fieldMetaType, ResolveTypeRef, FormatEnumValue)
+                : null;
         }
 
         private bool HasCustomLoader(TypeEntry entry, int depth = 0) {
-            if (_customLoaderCache.TryGetValue(entry.FullName, out var cached)) {
-                return cached;
-            }
+            if (_customLoaderCache.TryGetValue(entry.FullName, out var cached)) return cached;
+            if (depth >= 64) return false;
 
-            if (depth >= 64) {
-                return false;
-            }
-
-            var result = false;
             var reader = entry.Module.Reader;
-            var td = reader.GetTypeDefinition(entry.Handle);
-            foreach (var mh in td.GetMethods()) {
-                var m = reader.GetMethodDefinition(mh);
-                if (reader.StringComparer.Equals(m.Name, "LoadDataFromXmlCustom")) {
-                    result = true;
-                    break;
-                }
-            }
+            var result = reader.GetTypeDefinition(entry.Handle).GetMethods()
+                .Any(mh => reader.StringComparer.Equals(reader.GetMethodDefinition(mh).Name, "LoadDataFromXmlCustom"));
 
-            if (!result &&
-                entry.BaseTypeFullName is not null and not "System.Object" &&
-                ResolveByFullName(entry.BaseTypeFullName) is { } baseEntry) {
+            if (!result && entry.BaseTypeFullName is not null && ResolveByFullName(entry.BaseTypeFullName) is { } baseEntry) {
                 result = HasCustomLoader(baseEntry, depth + 1);
             }
-
-            _customLoaderCache[entry.FullName] = result;
-            return result;
+            return _customLoaderCache[entry.FullName] = result;
         }
 
         private static bool IsParseHelperScalar(string fullName) => fullName is
@@ -1148,9 +744,7 @@ public static class RimWorldSchemaLoader {
             var baseName = git.ElementType?.SimpleName ?? git.SimpleName;
             var tick = baseName.IndexOf('`');
             if (tick >= 0) baseName = baseName[..tick];
-            var args = git.GenericArguments is not null
-                ? string.Join(", ", git.GenericArguments.Select(a => a.SimpleName))
-                : "";
+            var args = git.GenericArguments is not null ? string.Join(", ", git.GenericArguments.Select(a => a.SimpleName)) : "";
             return $"{baseName}<{args}>";
         }
     }
