@@ -7,12 +7,9 @@ using Xunit;
 namespace Papyra.Tests;
 
 public sealed class RimWorldLoaderTests {
-    private const string CustomizeWeaponPath =
-        "/Users/lizhen/Library/Application Support/Steam/steamapps/common/RimWorld/Mods/CustomizeWeapon";
-
     [Fact]
-    public void LoadsVanillaAndCustomizeWeaponModDefsWhenInstalled() {
-        var env = RimWorldLocator.Discover(null, Directory.Exists(CustomizeWeaponPath) ? CustomizeWeaponPath : null);
+    public void LoadsVanillaDefsWhenInstalled() {
+        var env = RimWorldLocator.Discover(null, null);
         if (env is null) {
             return; // Skip gracefully on machines without RimWorld installed
         }
@@ -26,23 +23,15 @@ public sealed class RimWorldLoaderTests {
         var langDoc = XmlParser.Parse("<LanguageData><SomeKey>Translated</SomeKey></LanguageData>");
         Assert.Empty(analyzer.Diagnose(langDoc));
 
-        // <Defs> completion includes vanilla ThingDef and (when mod present) mod defs sorted first
+        // <Defs> completion includes vanilla ThingDef
         var defsDoc = XmlParser.Parse("<Defs>\n  <\n</Defs>");
         var completions = analyzer.Complete(defsDoc, new TextPosition(1, 3));
         Assert.Contains(completions, c => c.Label == "ThingDef");
-
-        if (Directory.Exists(CustomizeWeaponPath)) {
-            Assert.True(loaded.ModDefCount > 0, "Expected at least 1 custom Def from CWF.dll");
-            var adapterComp = Assert.Single(completions, c => c.Label == "CWF.AdapterDef");
-            var thingComp = Assert.Single(completions, c => c.Label == "ThingDef");
-            Assert.True(string.CompareOrdinal(adapterComp.SortText, thingComp.SortText) < 0,
-                "Mod Defs should sort before vanilla Defs.");
-        }
     }
 
     [Fact]
     public void ResolvesThingDefDefaultsAndPolymorphicCompClass() {
-        var env = RimWorldLocator.Discover(null, Directory.Exists(CustomizeWeaponPath) ? CustomizeWeaponPath : null);
+        var env = RimWorldLocator.Discover(null, null);
         if (env is null) return;
 
         using var loaded = RimWorldSchemaLoader.Load(env);
@@ -63,31 +52,25 @@ public sealed class RimWorldLoaderTests {
         Assert.Contains(diagnostics, d => d.Code == "PAP020" && d.Message.Contains("stackLimit"));
         Assert.Contains(diagnostics, d => d.Code == "PAP011" && d.Message.Contains("notARealField"));
 
-        if (Directory.Exists(CustomizeWeaponPath)) {
-            // Polymorphic Class="CWF.CompProperties_DynamicTraits" inside <comps><li>
-            const string compXml =
-                "<Defs><CWF.AdapterDef><comps><li Class=\"CWF.CompProperties_DynamicTraits\"><</li></comps></CWF.AdapterDef></Defs>";
-            var compDoc = XmlParser.Parse(compXml);
-            var cursor = compXml.IndexOf("<</li>", StringComparison.Ordinal) + 1;
-            var items = analyzer.Complete(compDoc, compDoc.Source.GetPosition(cursor));
-            Assert.Contains(items, i => i.Label == "supportParts");
+        // Polymorphic Class="CompProperties_Forbiddable" inside <comps><li> completes subclass fields
+        const string compXml =
+            "<Defs><ThingDef><comps><li Class=\"CompProperties_Forbiddable\"><</li></comps></ThingDef></Defs>";
+        var compDoc = XmlParser.Parse(compXml);
+        var cursor = compXml.IndexOf("<</li>", StringComparison.Ordinal) + 1;
+        var items = analyzer.Complete(compDoc, compDoc.Source.GetPosition(cursor));
+        Assert.Contains(items, i => i.Label == "compClass");
 
-            // Class="..." attribute value completion inside <comps><li> suggests mod CompProperties first
-            const string classAttrXml = "<Defs><ThingDef><comps><li Class=\"\"/></comps></ThingDef></Defs>";
-            var classDoc = XmlParser.Parse(classAttrXml);
-            var classOffset = classAttrXml.IndexOf("Class=\"", StringComparison.Ordinal) + "Class=\"".Length;
-            var classItems = analyzer.Complete(classDoc, classDoc.Source.GetPosition(classOffset));
-            var modComp = Assert.Single(classItems, i => i.Label == "CWF.CompProperties_DynamicTraits");
-            var vanillaComp = Assert.Single(classItems, i => i.Label == "CompProperties_Forbiddable");
-            Assert.True(
-                string.CompareOrdinal(modComp.SortText, vanillaComp.SortText) < 0,
-                "Mod CompProperties subclasses should sort before vanilla ones.");
-        }
+        // Class="..." attribute value completion inside <comps><li> suggests CompProperties subclasses
+        const string classAttrXml = "<Defs><ThingDef><comps><li Class=\"\"/></comps></ThingDef></Defs>";
+        var classDoc = XmlParser.Parse(classAttrXml);
+        var classOffset = classAttrXml.IndexOf("Class=\"", StringComparison.Ordinal) + "Class=\"".Length;
+        var classItems = analyzer.Complete(classDoc, classDoc.Source.GetPosition(classOffset));
+        Assert.Contains(classItems, i => i.Label == "CompProperties_Forbiddable");
     }
 
     [Fact]
     public void AuditsRealAboutXmlAndOfficialDlcPatchesWithZeroErrors() {
-        var env = RimWorldLocator.Discover(null, Directory.Exists(CustomizeWeaponPath) ? CustomizeWeaponPath : null);
+        var env = RimWorldLocator.Discover(null, null);
         if (env is null) return;
 
         using var loaded = RimWorldSchemaLoader.Load(env);
@@ -109,12 +92,9 @@ public sealed class RimWorldLoaderTests {
         Assert.NotNull(versionedHover);
         Assert.Contains("VersionedData<List<ModDependency>>", versionedHover.Markdown);
 
-        foreach (var aboutPath in new[] {
-                     Path.Combine(env.RimWorldRoot, "Data", "Core", "About", "About.xml"),
-                     Path.Combine(CustomizeWeaponPath, "About", "About.xml")
-                 }) {
-            if (!File.Exists(aboutPath)) continue;
-            var aboutDiagnostics = analyzer.Diagnose(XmlParser.Parse(File.ReadAllText(aboutPath)));
+        var coreAboutPath = Path.Combine(env.RimWorldRoot, "Data", "Core", "About", "About.xml");
+        if (File.Exists(coreAboutPath)) {
+            var aboutDiagnostics = analyzer.Diagnose(XmlParser.Parse(File.ReadAllText(coreAboutPath)));
             Assert.DoesNotContain(aboutDiagnostics, d => d.Severity <= DiagnosticSeverity.Warning);
         }
 

@@ -3,6 +3,8 @@ obj/
 client/node_modules/
 client/out/
 client/server/
+client/README.md
+client/LICENSE
 *.vsix
 .DS_Store
 .idea/

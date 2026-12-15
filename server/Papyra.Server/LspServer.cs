@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Papyra.Server.Analysis;
@@ -12,6 +13,8 @@ public sealed class LspServer(
     DocumentAnalyzer initialAnalyzer,
     Func<string?, string?, DocumentAnalyzer>? analyzerFactory = null,
     Func<string?, string?, SchemaRegistry?>? schemaReloader = null) {
+    private static readonly string ServerVersion = ResolveServerVersion();
+
     private DocumentAnalyzer _analyzer = initialAnalyzer;
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
     private string? _rimworldPath;
@@ -43,6 +46,17 @@ public sealed class LspServer(
         return _shutdownRequested ? 0 : 1;
     }
 
+    private static string ResolveServerVersion() {
+        var info = typeof(LspServer).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info)) {
+            var plus = info.IndexOf('+');
+            return plus >= 0 ? info[..plus] : info;
+        }
+
+        return typeof(LspServer).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    }
+
     private async Task DispatchAsync(string method, bool hasId, JsonElement id, JsonElement @params,
         CancellationToken ct) {
         switch (method) {
@@ -54,7 +68,7 @@ public sealed class LspServer(
                             HoverProvider: true, DefinitionProvider: true, ReferencesProvider: true,
                             new LspCompletionOptions(["<", "\"", " "]),
                             new LspCodeActionOptions(["quickfix"])),
-                        new LspServerInfo("Papyra", "0.4.2")),
+                        new LspServerInfo("Papyra", ServerVersion)),
                     LspJsonContext.Default.JsonRpcResponseLspInitializeResult, ct);
                 break;
 
