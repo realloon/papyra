@@ -93,10 +93,10 @@ public sealed class RimWorldLoaderTests {
         Assert.Contains("VersionedData<List<ModDependency>>", versionedHover.Markdown);
 
         var coreAboutPath = Path.Combine(env.RimWorldRoot, "Data", "Core", "About", "About.xml");
-        if (File.Exists(coreAboutPath)) {
-            var aboutDiagnostics = analyzer.Diagnose(XmlParser.Parse(File.ReadAllText(coreAboutPath)));
-            Assert.DoesNotContain(aboutDiagnostics, d => d.Severity <= DiagnosticSeverity.Warning);
-        }
+        Assert.True(File.Exists(coreAboutPath),
+            $"Expected Data/Core/About/About.xml under resolved RimWorldRoot '{env.RimWorldRoot}'.");
+        var aboutDiagnostics = analyzer.Diagnose(XmlParser.Parse(File.ReadAllText(coreAboutPath)));
+        Assert.DoesNotContain(aboutDiagnostics, d => d.Severity <= DiagnosticSeverity.Warning);
 
         // 2. PatchOperation reflection: runtime fields excluded, private enums work, base PatchOperation excluded
         const string patchClassXml = "<Patch><Operation Class=\"\"></Operation></Patch>";

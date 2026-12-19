@@ -118,6 +118,7 @@ public static partial class RimWorldLocator {
 
         string[] relativeCandidates = [
             Path.Combine("RimWorld.app", "Contents", "MacOS", "Assembly-CSharp.dll"),
+            Path.Combine("Contents", "MacOS", "Assembly-CSharp.dll"),
             Path.Combine("RimWorldMac.app", "Contents", "Resources", "Data", "Managed", "Assembly-CSharp.dll"),
             Path.Combine("RimWorldWin64_Data", "Managed", "Assembly-CSharp.dll"),
             Path.Combine("RimWorldLinux_Data", "Managed", "Assembly-CSharp.dll"),
@@ -127,7 +128,7 @@ public static partial class RimWorldLocator {
         foreach (var rel in relativeCandidates) {
             var full = Path.Combine(path, rel);
             if (File.Exists(full)) {
-                rimWorldRoot = path;
+                rimWorldRoot = InferRimWorldRoot(Path.GetDirectoryName(full)!, fallback: path);
                 return full;
             }
         }
@@ -135,15 +136,16 @@ public static partial class RimWorldLocator {
         return null;
     }
 
-    private static string InferRimWorldRoot(string assemblyDir) {
+    private static string InferRimWorldRoot(string assemblyDir, string? fallback = null) {
         var dir = new DirectoryInfo(assemblyDir);
         for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent) {
-            if (File.Exists(Path.Combine(dir.FullName, "Version.txt"))) {
+            if (File.Exists(Path.Combine(dir.FullName, "Version.txt")) ||
+                Directory.Exists(Path.Combine(dir.FullName, "Data", "Core"))) {
                 return dir.FullName;
             }
         }
 
-        return assemblyDir;
+        return fallback ?? assemblyDir;
     }
 
     private static string? ReadMajorMinorVersion(string rimWorldRoot) {
