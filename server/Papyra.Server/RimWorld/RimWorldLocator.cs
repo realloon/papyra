@@ -35,8 +35,7 @@ public static partial class RimWorldLocator {
         rimWorldRoot = null;
 
         if (!string.IsNullOrWhiteSpace(configuredPath)) {
-            var resolved = ResolveBaseAssemblyFromCandidate(configuredPath, out rimWorldRoot);
-            if (resolved is not null) return resolved;
+            return ResolveBaseAssemblyFromCandidate(configuredPath, out rimWorldRoot);
         }
 
         foreach (var candidateRoot in GetDefaultInstallCandidates()) {

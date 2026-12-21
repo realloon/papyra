@@ -13,7 +13,7 @@ public sealed class LspServer(
     DocumentAnalyzer initialAnalyzer,
     Func<string?, string?, DocumentAnalyzer>? analyzerFactory = null,
     Func<string?, string?, SchemaRegistry?>? schemaReloader = null) {
-    private static readonly string ServerVersion = ResolveServerVersion();
+    internal static readonly string ServerVersion = ResolveServerVersion();
 
     private DocumentAnalyzer _analyzer = initialAnalyzer;
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
@@ -110,7 +110,7 @@ public sealed class LspServer(
                 var uri = GetDocUri(@params);
                 _documents.Remove(uri);
                 await PublishDiagnosticsAsync(uri, [], ct);
-                ReloadClosedDocumentIntoIndex(uri);
+                await ReloadClosedDocumentIntoIndexAsync(uri, ct);
                 break;
             }
 
@@ -291,16 +291,24 @@ public sealed class LspServer(
         }
     }
 
-    private void ReloadClosedDocumentIntoIndex(string uri) {
+    private async Task ReloadClosedDocumentIntoIndexAsync(string uri, CancellationToken ct) {
         if (!IsInsideWorkspace(uri)) return;
         var localPath = UriToLocalPath(uri);
-        if (localPath is not null && File.Exists(localPath)) {
+        if (localPath is null) return;
+
+        var changed = false;
+        if (File.Exists(localPath)) {
             try {
-                _analyzer.InheritanceIndex.UpdateDocument(uri, XmlParser.Parse(File.ReadAllText(localPath)));
+                changed = _analyzer.InheritanceIndex.UpdateDocument(
+                    uri, XmlParser.Parse(await File.ReadAllTextAsync(localPath, ct)));
             } catch {
                 /* ignore disk read errors */
             }
+        } else {
+            changed = _analyzer.InheritanceIndex.RemoveDocument(uri);
         }
+
+        if (changed) await RepublishAllOpenDocumentsAsync(ct);
     }
 
     private bool IsInsideWorkspace(string uri) =>

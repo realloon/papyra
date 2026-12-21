@@ -356,10 +356,12 @@ public sealed class InheritanceTests {
             var childDoc = XmlParser.Parse(childXml);
             var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: warm);
             Assert.Contains(analyzer.Diagnose(childDoc), d => d.Code == "PAP021" && d.Message.Contains("drawSize"));
-            var weaponTagsHover = analyzer.Hover(childDoc,
-                childDoc.Source.GetPosition(childXml.IndexOf("weaponTags", StringComparison.Ordinal) + 2));
-            Assert.NotNull(weaponTagsHover);
-            Assert.DoesNotContain("Inherited from", weaponTagsHover.Markdown);
+
+            // Verify HasOmittedChildren survived binary cache round-trip and suppresses scalar inheritance
+            var cachedWeaponTags = Assert.Single(cachedBase.Element.Children, c => c.Name == "weaponTags");
+            Assert.True(cachedWeaponTags.HasOmittedChildren);
+            var chain = warm.ResolveParentChain(childDoc.Root!.Children[0]);
+            Assert.Null(warm.ResolveInheritedScalarValue(chain, false, ["weaponTags"], out _));
 
             // 3. Updating Version.txt invalidates cache
             File.WriteAllText(Path.Combine(fakeRimWorld, "Version.txt"), "1.7.5028 rev893");

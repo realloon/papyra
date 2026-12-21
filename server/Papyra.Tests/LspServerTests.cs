@@ -263,6 +263,122 @@ public sealed class LspServerTests {
         Assert.Empty(codes3);
     }
 
+    [Fact]
+    public async Task DidCloseRevertsUnsavedBaseEditsAndRemovesDeletedBaseFilesFromOpenChildren() {
+        var tempDir = Path.Combine(Path.GetTempPath(), "papyra-lsp-close-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try {
+            var basePath = Path.Combine(tempDir, "Base.xml");
+            var childPath = Path.Combine(tempDir, "Child.xml");
+            var baseUri = new Uri(basePath).AbsoluteUri;
+            var childUri = new Uri(childPath).AbsoluteUri;
+            var rootUri = new Uri(tempDir).AbsoluteUri;
+
+            const string diskBaseXml =
+                "<Defs><ThingDef Name=\"CloseBase\" Abstract=\"True\"><stackLimit>10</stackLimit></ThingDef></Defs>";
+            const string editedBaseXml =
+                "<Defs><ThingDef Name=\"CloseBase\" Abstract=\"True\"><stackLimit>50</stackLimit></ThingDef></Defs>";
+            const string childXml =
+                "<Defs><ThingDef ParentName=\"CloseBase\"><defName>Child</defName><stackLimit>50</stackLimit></ThingDef></Defs>";
+
+            File.WriteAllText(basePath, diskBaseXml);
+            File.WriteAllText(childPath, childXml);
+
+            var inheritance = new DefInheritanceIndex();
+            inheritance.UpdateDocument(baseUri, XmlParser.Parse(diskBaseXml));
+
+            var inputStream = new MemoryStream();
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                id = 1,
+                method = "initialize",
+                @params = new { rootUri }
+            });
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didOpen",
+                @params = new { textDocument = new { uri = childUri, text = childXml } }
+            });
+            // Unsaved edit changes CloseBase.stackLimit to 50 -> Child gets PAP021
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didOpen",
+                @params = new { textDocument = new { uri = baseUri, text = editedBaseXml } }
+            });
+            // Closing Base.xml without saving reverts to disk (10) -> Child's PAP021 clears
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didClose",
+                @params = new { textDocument = new { uri = baseUri } }
+            });
+            // Open a non-existent base file in memory (simulating deleted file) and then close it
+            var deletedPath = Path.Combine(tempDir, "DeletedBase.xml");
+            var deletedUri = new Uri(deletedPath).AbsoluteUri;
+            var deletedChildPath = Path.Combine(tempDir, "DeletedChild.xml");
+            var deletedChildUri = new Uri(deletedChildPath).AbsoluteUri;
+            const string deletedBaseXml =
+                "<Defs><ThingDef Name=\"DeletedOnlyBase\" Abstract=\"True\"><stackLimit>50</stackLimit></ThingDef></Defs>";
+            const string deletedChildXml =
+                "<Defs><ThingDef ParentName=\"DeletedOnlyBase\"><defName>Child2</defName><stackLimit>50</stackLimit></ThingDef></Defs>";
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didOpen",
+                @params = new { textDocument = new { uri = deletedUri, text = deletedBaseXml } }
+            });
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didOpen",
+                @params = new { textDocument = new { uri = deletedChildUri, text = deletedChildXml } }
+            });
+            WriteFrame(inputStream, new {
+                jsonrpc = "2.0",
+                method = "textDocument/didClose",
+                @params = new { textDocument = new { uri = deletedUri } }
+            });
+            WriteFrame(inputStream, new { jsonrpc = "2.0", id = 2, method = "shutdown" });
+            WriteFrame(inputStream, new { jsonrpc = "2.0", method = "exit" });
+            inputStream.Position = 0;
+
+            var outputStream = new MemoryStream();
+            var analyzer = new DocumentAnalyzer(TestSchemas.CreateMinimalDefs(), inheritanceIndex: inheritance);
+            var server = new LspServer(new JsonRpcTransport(inputStream, outputStream), analyzer, (_, _) => analyzer);
+
+            Assert.Equal(0, await server.RunAsync());
+
+            outputStream.Position = 0;
+            var reader = new JsonRpcTransport(outputStream, Stream.Null);
+            var childDiags = new List<List<string>>();
+            var deletedChildDiags = new List<List<string>>();
+            while (await reader.ReadMessageAsync() is { } msg) {
+                using (msg) {
+                    if (msg.RootElement.TryGetProperty("method", out var m) &&
+                        m.GetString() == "textDocument/publishDiagnostics") {
+                        var p = msg.RootElement.GetProperty("params");
+                        var diagUri = p.GetProperty("uri").GetString();
+                        var codes = p.GetProperty("diagnostics").EnumerateArray()
+                            .Select(d => d.GetProperty("code").GetString()!).ToList();
+                        if (diagUri == childUri) childDiags.Add(codes);
+                        else if (diagUri == deletedChildUri) deletedChildDiags.Add(codes);
+                    }
+                }
+            }
+
+            // Child.xml: disk base=10 (clean) -> unsaved edit base=50 (PAP021) -> base closed/reverted to 10 (clean)
+            Assert.True(childDiags.Count >= 3);
+            Assert.Empty(childDiags[0]);
+            Assert.Contains("PAP021", childDiags[1]);
+            Assert.Empty(childDiags[2]);
+
+            // DeletedChild.xml: while DeletedBase open (PAP021) -> DeletedBase closed & missing on disk (clean + removed)
+            Assert.True(deletedChildDiags.Count >= 2);
+            Assert.Contains("PAP021", deletedChildDiags[0]);
+            Assert.Empty(deletedChildDiags[^1]);
+            Assert.Null(inheritance.FindByName("DeletedOnlyBase"));
+        } finally {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private static void WriteFrame(Stream stream, object payload) {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
         var header = Encoding.ASCII.GetBytes($"Content-Length: {bytes.Length}\r\n\r\n");

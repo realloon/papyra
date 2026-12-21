@@ -59,7 +59,7 @@ internal sealed record TypeEntry(
     string FullName,
     string XmlName,
     string? BaseTypeFullName,
-    string? BaseTypeSimpleName,
+    string? BaseTypeXmlName,
     bool IsAbstract,
     bool IsInterface,
     bool IsEnum,
@@ -336,6 +336,26 @@ public static class RimWorldSchemaLoader {
         Description = "C# type name (resolved via `GenTypes`)."
     };
 
+    public static RimWorldLoadResult LoadWithInheritance(
+        RimWorldEnvironment env,
+        string? workspaceRoot,
+        out DefInheritanceIndex inheritance) {
+        var schemaTask = Task.Run(() => Load(env));
+        try {
+            inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
+        } catch {
+            try {
+                schemaTask.GetAwaiter().GetResult().Dispose();
+            } catch {
+                /* preserve primary failure */
+            }
+
+            throw;
+        }
+
+        return schemaTask.GetAwaiter().GetResult();
+    }
+
     public static RimWorldLoadResult Load(RimWorldEnvironment env) {
         var sw = Stopwatch.StartNew();
 
@@ -445,14 +465,24 @@ public static class RimWorldSchemaLoader {
             var (baseFull, baseSimple) = module.ResolveBaseTypeName(td.BaseType);
             var isEnum = baseFull == "System.Enum";
             if (baseFull == "System.Object") (baseFull, baseSimple) = (null, null);
+            var baseXmlName = FormatXmlName(baseFull, baseSimple);
             var attrs = td.Attributes;
 
             return new TypeEntry(
-                module, tdh, simpleName, fullName, xmlName, baseFull, baseSimple,
+                module, tdh, simpleName, fullName, xmlName, baseFull, baseXmlName,
                 IsAbstract: (attrs & TypeAttributes.Abstract) != 0 || fullName == PatchOperationFullName,
                 IsInterface: (attrs & TypeAttributes.Interface) != 0,
                 IsEnum: isEnum,
                 HasGenericParameters: td.GetGenericParameters().Count > 0);
+        }
+
+        private static string? FormatXmlName(string? fullName, string? simpleName) {
+            if (fullName is null || simpleName is null) return null;
+            if (fullName.Contains('+')) return simpleName;
+            var dot = fullName.LastIndexOf('.');
+            if (dot <= 0) return simpleName;
+            var ns = fullName[..dot];
+            return IgnoredNamespaces.Contains(ns) ? simpleName : fullName;
         }
 
         public (SchemaRegistry Schema, int VanillaDefs, int ModDefs, int IndexedTypes) BuildRootSchema() {
@@ -524,7 +554,7 @@ public static class RimWorldSchemaLoader {
 
             void TryAdd(TypeEntry e) {
                 if (!e.IsAbstract && !e.IsInterface && !e.HasGenericParameters) {
-                    results.Add(new SubclassCandidate(e.XmlName, e.BaseTypeSimpleName, e.Module.AssemblyName, e.IsMod));
+                    results.Add(new SubclassCandidate(e.XmlName, e.BaseTypeXmlName, e.Module.AssemblyName, e.IsMod));
                 }
             }
 
@@ -598,7 +628,7 @@ public static class RimWorldSchemaLoader {
                 ? new SchemaType {
                     Name = entry.XmlName,
                     FullName = entry.FullName,
-                    BaseTypeName = entry.BaseTypeSimpleName,
+                    BaseTypeName = entry.BaseTypeXmlName,
                     AssemblyName = entry.Module.AssemblyName,
                     Kind = SchemaTypeKind.Opaque,
                     Description = "Uses custom XML loader (`LoadDataFromXmlCustom`)."
@@ -606,7 +636,7 @@ public static class RimWorldSchemaLoader {
                 : new SchemaType(target => PopulateObjectFields(target, entry)) {
                     Name = entry.XmlName,
                     FullName = entry.FullName,
-                    BaseTypeName = entry.BaseTypeSimpleName,
+                    BaseTypeName = entry.BaseTypeXmlName,
                     AssemblyName = entry.Module.AssemblyName,
                     Kind = SchemaTypeKind.Object,
                     RequiresClassAttribute = entry.FullName == PatchOperationFullName
@@ -652,14 +682,13 @@ public static class RimWorldSchemaLoader {
                 var fieldMetaType = fd.DecodeSignature(module.SignatureProvider, null);
                 var fieldSchemaType = ConvertFieldType(fieldMetaType);
                 var defaultVal = ResolveFieldDefault(fieldName, fieldMetaType, fieldSchemaType, ctorDefaults);
-                var isSelf = ReferenceEquals(declaring, entry);
-                var declaringType = declaringNameOverride is not null && isSelf
+                var declaringType = declaringNameOverride is not null && ReferenceEquals(declaring, entry)
                     ? declaringNameOverride
                     : declaring.Name;
 
                 var field = new SchemaField(
                     fieldName, fieldSchemaType, defaultVal, Description: null,
-                    DeclaringType: declaringType, IsFromMod: entry.IsMod && isSelf);
+                    DeclaringType: declaringType, IsFromMod: declaring.IsMod);
                 schemaType.Fields[fieldName] = field;
 
                 if (module.LoadAliasAttrCtors.Count > 0) AddLoadAliases(module, fd, schemaType, field);
