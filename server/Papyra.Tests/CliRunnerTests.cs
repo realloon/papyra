@@ -65,6 +65,7 @@ public sealed class CliRunnerTests : IDisposable {
     public void CollectsXmlRecursivelyWhileSkippingIgnoredDirectories() {
         var defFile = WriteTempFile("Defs/Items.xml", "<Defs/>");
         var aboutFile = WriteTempFile("About/About.xml", "<ModMetaData/>");
+        WriteTempFile("Languages/English/Keyed/Keys.xml", "<LanguageData/>");
         WriteTempFile("Source/MyMod.xml", "<Project/>");
         WriteTempFile(".git/config.xml", "<xml/>");
         WriteTempFile("bin/Debug/out.xml", "<xml/>");
@@ -77,6 +78,60 @@ public sealed class CliRunnerTests : IDisposable {
         var missingErr = new StringWriter();
         Assert.False(CliRunner.TryCollectFiles([Path.Combine(_tempDir, "DoesNotExist.xml")], missingErr, out _));
         Assert.Contains("Path not found", missingErr.ToString());
+    }
+
+    [Fact]
+    public void RunsEndToEndCheckCommandAgainstSyntheticRimWorldAndMod() {
+        var rimWorldDir = Path.Combine(_tempDir, "FakeRimWorld");
+        var vanillaDll = Path.Combine(rimWorldDir, "Assembly-CSharp.dll");
+        var modDir = Path.Combine(_tempDir, "SyntheticMod");
+        var modDll = Path.Combine(modDir, "Assemblies", "SyntheticMod.dll");
+        Directory.CreateDirectory(rimWorldDir);
+        Directory.CreateDirectory(Path.GetDirectoryName(modDll)!);
+
+        RimWorldLoaderTests.BuildSyntheticAssemblies(vanillaDll, modDll);
+        File.WriteAllText(Path.Combine(rimWorldDir, "Version.txt"), "1.7.0");
+        WriteTempFile("SyntheticMod/About/About.xml", "<ModMetaData><packageId>Test.Synth</packageId></ModMetaData>");
+        WriteTempFile("SyntheticMod/Languages/English/Keyed/Keys.xml", "<LanguageData><K>V</K></LanguageData>");
+        WriteTempFile("SyntheticMod/Defs/Valid.xml", """
+                                                     <Defs>
+                                                       <ThingDef>
+                                                         <defName>Redundant_Thing</defName>
+                                                         <overriddenText>BaseDefault</overriddenText>
+                                                       </ThingDef>
+                                                       <MyMod.SpecialDef>
+                                                         <defName>Mod_Special</defName>
+                                                         <modBaseField>hello</modBaseField>
+                                                         <modChildField>42</modChildField>
+                                                       </MyMod.SpecialDef>
+                                                     </Defs>
+                                                     """);
+
+        // 1. Default run: 0 errors, 0 warnings, hints suppressed, exit 0; Languages/ skipped
+        var defaultOut = new StringWriter();
+        var defaultErr = new StringWriter();
+        var defaultExit = CliRunner.Run(["check", modDir, "--rimworld", vanillaDll], defaultOut, defaultErr);
+        Assert.Equal(0, defaultExit);
+        Assert.Equal("", defaultErr.ToString());
+        Assert.DoesNotContain("PAP020", defaultOut.ToString());
+        Assert.Contains("Checked 1 file: 0 errors, 0 warnings", defaultOut.ToString());
+
+        // 2. --strict run: prints PAP020 hint for overriddenText=BaseDefault, still exits 0
+        var strictOut = new StringWriter();
+        var strictExit = CliRunner.Run(["check", modDir, "--rimworld", vanillaDll, "--strict"], strictOut,
+            new StringWriter());
+        Assert.Equal(0, strictExit);
+        Assert.Contains("hint PAP020", strictOut.ToString());
+        Assert.Contains("Checked 1 file: 0 errors, 0 warnings, 1 hint", strictOut.ToString());
+
+        // 3. Invalid field in Def triggers PAP011 and exit 1
+        WriteTempFile("SyntheticMod/Defs/Broken.xml",
+            "<Defs><MyMod.SpecialDef><defName>Bad</defName><notReal>1</notReal></MyMod.SpecialDef></Defs>");
+        var brokenOut = new StringWriter();
+        var brokenExit = CliRunner.Run(["check", modDir, "--rimworld", vanillaDll], brokenOut, new StringWriter());
+        Assert.Equal(1, brokenExit);
+        Assert.Contains("error PAP011", brokenOut.ToString());
+        Assert.Contains("Checked 2 files: 1 error, 0 warnings", brokenOut.ToString());
     }
 
     [Fact]

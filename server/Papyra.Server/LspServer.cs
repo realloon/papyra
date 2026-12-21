@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
+using Papyra.Server.RimWorld;
 using Papyra.Server.Schema;
 using Papyra.Server.Xml;
 
@@ -323,9 +324,7 @@ public sealed class LspServer(
         _ => DiagnosticSeverity.Hint
     };
 
-    private static string? UriToLocalPath(string? uri) =>
-        string.IsNullOrWhiteSpace(uri) ? null
-        : Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile ? parsed.LocalPath : uri;
+    private static string? UriToLocalPath(string? uri) => DefInheritanceIndex.TryUriToLocalPath(uri);
 
     private static LspDiagnostic[] ConvertDiagnostics(XmlDocument doc, IReadOnlyList<AnalysisDiagnostic> diagnostics) =>
         diagnostics.Count == 0 ? [] : diagnostics.Select(d => ToLspDiagnostic(doc, d)).ToArray();

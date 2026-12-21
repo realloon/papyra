@@ -196,13 +196,14 @@ public sealed class DefInheritanceIndex {
     }
 
     public bool UpdateDocument(string uri, XmlDocument document, bool isFromMod = true, string sourceLabel = "Mod") {
-        var filePath = Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile ? parsed.LocalPath : uri;
-        if (isFromMod && IsRimWorldDataPath(filePath)) return false;
+        var filePath = TryUriToLocalPath(uri);
+        if (isFromMod && filePath is not null && IsRimWorldDataPath(filePath)) return false;
 
+        var displayPath = filePath ?? uri;
+        var fileName = filePath is not null ? Path.GetFileName(filePath) : uri;
         var newNamed = new List<NamedDefEntry>();
         var newDefs = new List<DefEntry>();
-        ExtractDocumentTopLevel(document, uri, filePath, Path.GetFileName(filePath), isFromMod, sourceLabel, newNamed,
-            newDefs);
+        ExtractDocumentTopLevel(document, uri, displayPath, fileName, isFromMod, sourceLabel, newNamed, newDefs);
 
         if (!isFromMod) {
             foreach (var entry in newNamed) _vanillaByName.TryAdd(entry.Name, entry);
@@ -212,7 +213,8 @@ public sealed class DefInheritanceIndex {
             return newNamed.Count > 0;
         }
 
-        _modDocs[uri] = document;
+        if (document.Root?.Name == "Defs") _modDocs[uri] = document;
+        else _modDocs.Remove(uri);
 
         var hadDefs = RemoveModDefs(uri);
         foreach (var def in newDefs) AddModDef(def);
@@ -224,6 +226,17 @@ public sealed class DefInheritanceIndex {
 
         NamedDefVersion++;
         return true;
+    }
+
+    internal bool TryGetModDocument(string uri, out XmlDocument document) => _modDocs.TryGetValue(uri, out document!);
+
+    internal static string? TryUriToLocalPath(string? uri) {
+        if (string.IsNullOrWhiteSpace(uri)) return null;
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed)) {
+            return parsed.IsFile ? parsed.LocalPath : null;
+        }
+
+        return Path.IsPathRooted(uri) ? uri : null;
     }
 
     public bool RemoveDocument(string uri) {

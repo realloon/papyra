@@ -19,7 +19,7 @@ public sealed record CheckSummary(
 
 public static class CliRunner {
     private static readonly HashSet<string> SkippedDirectoryNames = new(StringComparer.OrdinalIgnoreCase) {
-        ".git", ".vs", ".vscode", ".idea", "bin", "obj", "node_modules", "Source"
+        ".git", ".vs", ".vscode", ".idea", "bin", "obj", "node_modules", "Source", "Languages"
     };
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr) {
@@ -153,6 +153,15 @@ public static class CliRunner {
         var parsedDocs = new List<(string FilePath, XmlDocument Doc)>(files.Count);
 
         foreach (var file in files) {
+            var uri = new Uri(Path.GetFullPath(file)).AbsoluteUri;
+            if (analyzer.InheritanceIndex.TryGetModDocument(uri, out var preloaded)) {
+                if (preloaded.Root is not null && schema.TryGetRoot(preloaded.Root.Name, out _)) {
+                    parsedDocs.Add((file, preloaded));
+                }
+
+                continue;
+            }
+
             string text;
             try {
                 text = File.ReadAllText(file);
@@ -165,7 +174,7 @@ public static class CliRunner {
             if (doc.Root is null || !schema.TryGetRoot(doc.Root.Name, out _)) continue;
 
             if (doc.Root.Name == schema.RootElementName) {
-                analyzer.InheritanceIndex.UpdateDocument(new Uri(Path.GetFullPath(file)).AbsoluteUri, doc);
+                analyzer.InheritanceIndex.UpdateDocument(uri, doc);
             }
 
             parsedDocs.Add((file, doc));

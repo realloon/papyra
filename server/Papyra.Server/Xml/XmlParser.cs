@@ -22,10 +22,7 @@ public static class XmlParser {
         Action<string, string, string?, TextRange> onDef) {
         var span = text.AsSpan();
         if (span.IndexOf("<Defs", StringComparison.Ordinal) < 0) return;
-        if (span.IndexOf("<defName", StringComparison.Ordinal) < 0 &&
-            span.IndexOf("Name", StringComparison.OrdinalIgnoreCase) < 0) {
-            return;
-        }
+        if (span.IndexOf("Name", StringComparison.OrdinalIgnoreCase) < 0) return;
 
         var scanner = new Scanner(text, intern);
         scanner.ScanDefs(onNamedDef, onDef);

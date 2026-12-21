@@ -31,18 +31,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push({ dispose: disposePreStartListeners });
 
+  let startFailed = false;
   let startFailureNotified = false;
   const ensureStarted = (): Promise<void> => {
     if (startPromise) {
       return startPromise;
     }
+    if (startFailed) {
+      return Promise.resolve();
+    }
     startPromise = startLanguageClient(context)
       .then(() => {
         disposePreStartListeners();
+        startFailed = false;
         startFailureNotified = false;
       })
       .catch((err) => {
         startPromise = undefined;
+        startFailed = true;
         if (!startFailureNotified) {
           startFailureNotified = true;
           const detail = err instanceof Error ? err.message : String(err);
@@ -55,8 +61,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return startPromise;
   };
 
+  const triggerLazyStart = () => {
+    void ensureStarted().catch(() => {});
+  };
+
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (e) => {
+      if (
+        !client &&
+        startFailed &&
+        (e.affectsConfiguration("papyra.dotnetPath") ||
+          e.affectsConfiguration("papyra.rimworldPath"))
+      ) {
+        startFailed = false;
+        startFailureNotified = false;
+        if (
+          hasRimWorldWorkspace() ||
+          vscode.workspace.textDocuments.some(isRimWorldXmlDocument)
+        ) {
+          triggerLazyStart();
+        }
+        return;
+      }
+
       if (!client || !e.affectsConfiguration("papyra.diagnostics.redundantDefault")) {
         return;
       }
@@ -83,10 +110,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await ensureStarted();
     return;
   }
-
-  const triggerLazyStart = () => {
-    void ensureStarted().catch(() => {});
-  };
 
   preStartDisposables.push(
     vscode.workspace.onDidOpenTextDocument((doc) => {
@@ -133,7 +156,6 @@ async function startLanguageClient(
 
   const dllWatcher = vscode.workspace.createFileSystemWatcher("**/Assemblies/*.dll");
   const xmlWatcher = vscode.workspace.createFileSystemWatcher("**/Defs/**/*.xml");
-  context.subscriptions.push(dllWatcher, xmlWatcher);
 
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "xml" }],
@@ -154,7 +176,15 @@ async function startLanguageClient(
     clientOptions
   );
 
-  await created.start();
+  try {
+    await created.start();
+  } catch (err) {
+    dllWatcher.dispose();
+    xmlWatcher.dispose();
+    throw err;
+  }
+
+  context.subscriptions.push(dllWatcher, xmlWatcher);
   client = created;
 }
 

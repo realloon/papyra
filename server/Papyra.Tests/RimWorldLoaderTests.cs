@@ -164,7 +164,7 @@ public sealed class RimWorldLoaderTests {
         }
     }
 
-    private static void BuildSyntheticAssemblies(string vanillaPath, string modPath) {
+    internal static void BuildSyntheticAssemblies(string vanillaPath, string modPath) {
         var coreAsm = typeof(object).Assembly;
         var objCtor = typeof(object).GetConstructor(Type.EmptyTypes)!;
 

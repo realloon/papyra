@@ -471,4 +471,26 @@ public sealed class InheritanceTests {
         // 4. Vanilla DefRef (Crafting) does not return partial references
         Assert.Empty(analyzer.FindReferences(itemDoc, itemDoc.Source.GetPosition(skillOffset + 2)));
     }
+
+    [Fact]
+    public void KeepsNonDefsOutOfModDocsCacheAndIgnoresNonFileUris() {
+        var index = new DefInheritanceIndex();
+        const string defUri = "file:///mod/Defs/Test.xml";
+        const string aboutUri = "file:///mod/About/About.xml";
+
+        index.UpdateDocument(defUri, XmlParser.Parse("<Defs><ThingDef><defName>A</defName></ThingDef></Defs>"));
+        Assert.True(index.TryGetModDocument(defUri, out _));
+
+        // Replacing root with non-<Defs> evicts stale entry from _modDocs
+        index.UpdateDocument(defUri, XmlParser.Parse("<Patch/>"));
+        Assert.False(index.TryGetModDocument(defUri, out _));
+
+        index.UpdateDocument(aboutUri, XmlParser.Parse("<ModMetaData><packageId>A.B</packageId></ModMetaData>"));
+        Assert.False(index.TryGetModDocument(aboutUri, out _));
+
+        // Non-file URIs return null instead of raw URI strings
+        Assert.Null(DefInheritanceIndex.TryUriToLocalPath("untitled:Untitled-1"));
+        Assert.Null(DefInheritanceIndex.TryUriToLocalPath("vscode-vfs://github/realloon/papyra/Defs/A.xml"));
+        Assert.NotNull(DefInheritanceIndex.TryUriToLocalPath(defUri));
+    }
 }
