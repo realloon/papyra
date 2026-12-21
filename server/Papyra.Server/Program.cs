@@ -1,9 +1,14 @@
 using System.Text;
 using Papyra.Server;
 using Papyra.Server.Analysis;
+using Papyra.Server.Cli;
 using Papyra.Server.Protocol;
 using Papyra.Server.RimWorld;
 using Papyra.Server.Schema;
+
+if (args is not ["--stdio"]) {
+    return CliRunner.Run(args, Console.Out, Console.Error);
+}
 
 var transport = new JsonRpcTransport(Console.OpenStandardInput(), Console.OpenStandardOutput());
 var emptyAnalyzer = new DocumentAnalyzer(SchemaRegistry.EmptyDefs());
@@ -20,22 +25,7 @@ DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? w
         return emptyAnalyzer;
     }
 
-    // Load DLL schema and XML inheritance index concurrently
-    var schemaTask = Task.Run(() => RimWorldSchemaLoader.Load(env));
-    DefInheritanceIndex inheritance;
-    try {
-        inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
-    } catch {
-        try {
-            schemaTask.GetAwaiter().GetResult().Dispose();
-        } catch {
-            /* preserve primary failure */
-        }
-
-        throw;
-    }
-
-    var result = schemaTask.GetAwaiter().GetResult();
+    var result = RimWorldSchemaLoader.LoadWithInheritance(env, workspaceRoot, out var inheritance);
     ReplaceLoad(result);
     lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
 

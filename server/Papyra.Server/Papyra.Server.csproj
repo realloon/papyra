@@ -10,4 +10,13 @@
     <RepositoryUrl>https://github.com/realloon/papyra</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Papyra.Tests" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Version)' == ''">
+    <_ClientPackageJsonPath>$(MSBuildThisFileDirectory)..\..\client\package.json</_ClientPackageJsonPath>
+    <_ClientPackageJson Condition="Exists('$(_ClientPackageJsonPath)')">$([System.IO.File]::ReadAllText('$(_ClientPackageJsonPath)'))</_ClientPackageJson>
+    <_PackageVersion>$([System.Text.RegularExpressions.Regex]::Match('$(_ClientPackageJson)', '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</_PackageVersion>
+    <Version Condition="'$(_PackageVersion)' != ''">$(_PackageVersion)</Version>
+  </PropertyGroup>
 </Project>

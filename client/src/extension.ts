@@ -9,11 +9,20 @@ import {
 } from "vscode-languageclient/node";
 
 const RIMWORLD_ROOT_TAGS = new Set(["Defs", "ModMetaData", "Patch"]);
+const MANAGED_CLI_MARKER = "Managed by Papyra";
 
 let client: LanguageClient | undefined;
 let startPromise: Promise<void> | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  refreshManagedCliIfInstalled(context);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("papyra.installCli", () =>
+      installCliCommand(context)
+    )
+  );
+
   const preStartDisposables: vscode.Disposable[] = [];
   const disposePreStartListeners = () => {
     while (preStartDisposables.length > 0) {
@@ -22,15 +31,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push({ dispose: disposePreStartListeners });
 
+  let startFailureNotified = false;
   const ensureStarted = (): Promise<void> => {
     if (startPromise) {
       return startPromise;
     }
-    disposePreStartListeners();
-    startPromise = startLanguageClient(context).catch((err) => {
-      startPromise = undefined;
-      throw err;
-    });
+    startPromise = startLanguageClient(context)
+      .then(() => {
+        disposePreStartListeners();
+        startFailureNotified = false;
+      })
+      .catch((err) => {
+        startPromise = undefined;
+        if (!startFailureNotified) {
+          startFailureNotified = true;
+          const detail = err instanceof Error ? err.message : String(err);
+          void vscode.window.showErrorMessage(
+            `Papyra: Failed to start language server (${detail}).`
+          );
+        }
+        throw err;
+      });
     return startPromise;
   };
 
@@ -63,20 +84,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return;
   }
 
+  const triggerLazyStart = () => {
+    void ensureStarted().catch(() => {});
+  };
+
   preStartDisposables.push(
     vscode.workspace.onDidOpenTextDocument((doc) => {
       if (isRimWorldXmlDocument(doc)) {
-        void ensureStarted().catch(() => {});
+        triggerLazyStart();
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.contentChanges.length > 0 && isRimWorldXmlDocument(e.document)) {
-        void ensureStarted().catch(() => {});
+        triggerLazyStart();
       }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       if (hasRimWorldWorkspace()) {
-        void ensureStarted().catch(() => {});
+        triggerLazyStart();
       }
     })
   );
@@ -103,7 +128,7 @@ async function startLanguageClient(
 
   const serverOptions: ServerOptions = {
     command: dotnetPath,
-    args: [serverDll],
+    args: [serverDll, "--stdio"],
   };
 
   const dllWatcher = vscode.workspace.createFileSystemWatcher("**/Assemblies/*.dll");
@@ -287,4 +312,131 @@ function resolveDotnetPath(configuredDotnet: string): string {
   }
 
   return "dotnet";
+}
+
+function getCliShimPath(): string {
+  if (process.platform === "win32") {
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(localAppData, "Papyra", "bin", "papyra.cmd");
+  }
+  return path.join(os.homedir(), ".local", "bin", "papyra");
+}
+
+function buildCliShimContent(dotnetPath: string, serverDll: string): string {
+  if (process.platform === "win32") {
+    return `@echo off\r\nREM ${MANAGED_CLI_MARKER}\r\n"${dotnetPath}" "${serverDll}" %*\r\n`;
+  }
+  const esc = (s: string) => s.replace(/'/g, "'\\''");
+  return `#!/bin/sh\n# ${MANAGED_CLI_MARKER}\nexec '${esc(dotnetPath)}' '${esc(serverDll)}' "$@"\n`;
+}
+
+function writeCliShim(shimPath: string, content: string): void {
+  fs.mkdirSync(path.dirname(shimPath), { recursive: true });
+  fs.writeFileSync(shimPath, content, "utf8");
+  if (process.platform !== "win32") {
+    fs.chmodSync(shimPath, 0o755);
+  }
+}
+
+type CliShimSyncResult =
+  | { status: "ok"; shimPath: string }
+  | { status: "skipped" }
+  | { status: "error"; message: string };
+
+function syncManagedCliShim(
+  context: vscode.ExtensionContext,
+  createIfMissing: boolean
+): CliShimSyncResult {
+  const shimPath = getCliShimPath();
+  const exists = fs.existsSync(shimPath);
+  if (!exists && !createIfMissing) {
+    return { status: "skipped" };
+  }
+
+  let existing: string | undefined;
+  if (exists) {
+    try {
+      existing = fs.readFileSync(shimPath, "utf8");
+    } catch (err) {
+      return {
+        status: "error",
+        message: `Papyra: Failed to read '${shimPath}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (!existing.includes(MANAGED_CLI_MARKER)) {
+      return createIfMissing
+        ? {
+            status: "error",
+            message: `Papyra: Existing file at '${shimPath}' is not managed by Papyra and was not overwritten.`,
+          }
+        : { status: "skipped" };
+    }
+  }
+
+  const serverDll = resolveServerDll(context);
+  if (!serverDll) {
+    return {
+      status: "error",
+      message:
+        "Papyra: Could not locate Papyra.Server.dll. Try reinstalling the extension.",
+    };
+  }
+
+  const configuredDotnet =
+    vscode.workspace.getConfiguration("papyra").get<string>("dotnetPath") || "";
+  const expected = buildCliShimContent(
+    resolveDotnetPath(configuredDotnet),
+    serverDll
+  );
+
+  if (existing !== expected) {
+    try {
+      writeCliShim(shimPath, expected);
+    } catch (err) {
+      return {
+        status: "error",
+        message: `Papyra: Failed to install CLI at '${shimPath}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  return { status: "ok", shimPath };
+}
+
+function refreshManagedCliIfInstalled(context: vscode.ExtensionContext): void {
+  if (context.extensionMode !== vscode.ExtensionMode.Production) return;
+  syncManagedCliShim(context, false);
+}
+
+function installCliCommand(context: vscode.ExtensionContext): void {
+  const result = syncManagedCliShim(context, true);
+  if (result.status === "error") {
+    void vscode.window.showErrorMessage(result.message);
+    return;
+  }
+  if (result.status !== "ok") return;
+
+  const shimDir = path.dirname(result.shimPath);
+  if (isDirectoryInPath(shimDir)) {
+    void vscode.window.showInformationMessage(
+      `Papyra CLI installed at ${result.shimPath}.`
+    );
+  } else {
+    void vscode.window.showInformationMessage(
+      `Papyra CLI installed at ${result.shimPath}. Add '${shimDir}' to your PATH to run 'papyra' from any terminal.`
+    );
+  }
+}
+
+function isDirectoryInPath(targetDir: string): boolean {
+  const normalize = (p: string) => {
+    const resolved = path.resolve(p).replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const target = normalize(targetDir);
+  return (process.env.PATH || "")
+    .split(path.delimiter)
+    .some((entry) => entry.length > 0 && normalize(entry) === target);
 }

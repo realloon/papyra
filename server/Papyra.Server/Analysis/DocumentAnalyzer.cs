@@ -129,6 +129,7 @@ public sealed class DocumentAnalyzer(
     private int _lastDiagnosedNamedDefVersion = -1;
     private IReadOnlyList<AnalysisDiagnostic>? _lastDiagnostics;
 
+    public SchemaRegistry Schema => schema;
     public AnalyzerOptions Options { get; set; } = options ?? new AnalyzerOptions();
     public DefInheritanceIndex InheritanceIndex { get; } = inheritanceIndex ?? new DefInheritanceIndex();
 

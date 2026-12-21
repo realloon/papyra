@@ -23,6 +23,13 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "commands": [
+      {
+        "command": "papyra.installCli",
+        "title": "Install 'papyra' Command in PATH",
+        "category": "Papyra"
+      }
+    ],
     "configuration": {
       "title": "Papyra",
       "properties": {
@@ -54,7 +61,7 @@
     "compile": "tsc && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
     "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
     "bundle": "tsc && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
-    "publish-server": "rm -rf ./server && dotnet publish ../server/Papyra.Server/Papyra.Server.csproj -c Release -p:UseAppHost=false -p:Version=$npm_package_version -o ./server",
+    "publish-server": "rm -rf ./server && dotnet publish ../server/Papyra.Server/Papyra.Server.csproj -c Release -p:UseAppHost=false -o ./server",
     "package": "rm -rf ./out && npm run bundle && npm run publish-server && cp ../README.md ../LICENSE . && (npx --yes @vscode/vsce package --no-dependencies; status=$?; rm -f ./README.md ./LICENSE; exit $status)"
   },
   "dependencies": {
