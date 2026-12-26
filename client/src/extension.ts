@@ -31,6 +31,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push({ dispose: disposePreStartListeners });
 
+  // Stop retrying on every keystroke after a startup failure until dotnetPath/rimworldPath changes.
   let startFailed = false;
   let startFailureNotified = false;
   const ensureStarted = (): Promise<void> => {
@@ -156,6 +157,7 @@ async function startLanguageClient(
 
   const dllWatcher = vscode.workspace.createFileSystemWatcher("**/Assemblies/*.dll");
   const xmlWatcher = vscode.workspace.createFileSystemWatcher("**/Defs/**/*.xml");
+  const configWatcher = vscode.workspace.createFileSystemWatcher("**/.papyra.json");
 
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "xml" }],
@@ -165,7 +167,7 @@ async function startLanguageClient(
       redundantDefaultSeverity,
     },
     synchronize: {
-      fileEvents: [dllWatcher, xmlWatcher],
+      fileEvents: [dllWatcher, xmlWatcher, configWatcher],
     },
   };
 
@@ -181,10 +183,11 @@ async function startLanguageClient(
   } catch (err) {
     dllWatcher.dispose();
     xmlWatcher.dispose();
+    configWatcher.dispose();
     throw err;
   }
 
-  context.subscriptions.push(dllWatcher, xmlWatcher);
+  context.subscriptions.push(dllWatcher, xmlWatcher, configWatcher);
   client = created;
 }
 
@@ -203,6 +206,8 @@ function hasRimWorldWorkspace(): boolean {
   return folders.some((f) => isRimWorldFolder(f.uri.fsPath));
 }
 
+// Lazy-start only on standard About.xml workspaces or RimWorld XML root tags so non-RimWorld XML
+// (.csproj, pom.xml, etc.) never spawns dotnet. Generic Defs/Patches folder names are not matched.
 function isRimWorldFolder(root: string): boolean {
   return (
     fs.existsSync(path.join(root, "About", "About.xml")) ||
@@ -435,6 +440,7 @@ function syncManagedCliShim(
   return { status: "ok", shimPath };
 }
 
+// Only refresh in Production so F5 dev sessions do not overwrite the installed CLI shim.
 function refreshManagedCliIfInstalled(context: vscode.ExtensionContext): void {
   if (context.extensionMode !== vscode.ExtensionMode.Production) return;
   syncManagedCliShim(context, false);

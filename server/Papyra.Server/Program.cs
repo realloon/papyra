@@ -6,70 +6,68 @@ using Papyra.Server.Protocol;
 using Papyra.Server.RimWorld;
 using Papyra.Server.Schema;
 
+// Require explicit --stdio for LSP so bare `papyra` prints usage instead of hanging on piped/interactive stdin.
 if (args is not ["--stdio"]) {
     return CliRunner.Run(args, Console.Out, Console.Error);
 }
 
 var transport = new JsonRpcTransport(Console.OpenStandardInput(), Console.OpenStandardOutput());
-var emptyAnalyzer = new DocumentAnalyzer(SchemaRegistry.EmptyDefs());
-var loadState = new RimWorldLoadResult?[1];
-var lastModDllFingerprint = "";
+var emptyWorkspace = new WorkspaceAnalyzers(new DocumentAnalyzer(SchemaRegistry.EmptyDefs()));
+var workspaceState = new WorkspaceAnalyzers?[1];
+var lastDllFingerprint = "";
 
-void ReplaceLoad(RimWorldLoadResult? next) => Interlocked.Exchange(ref loadState[0], next)?.Dispose();
+void ReplaceWorkspace(WorkspaceAnalyzers? next) => Interlocked.Exchange(ref workspaceState[0], next)?.Dispose();
 
-DocumentAnalyzer CreateInitialAnalyzer(string? configuredRimWorldPath, string? workspaceRoot) {
+WorkspaceAnalyzers CreateInitialWorkspace(string? configuredRimWorldPath, string? workspaceRoot) {
     var env = RimWorldLocator.Discover(configuredRimWorldPath, workspaceRoot);
     if (env is null) {
         Console.Error.WriteLine(
             "[Papyra] RimWorld installation not found. Set 'papyra.rimworldPath' in VS Code settings.");
-        return emptyAnalyzer;
+        return emptyWorkspace;
     }
 
-    var result = RimWorldSchemaLoader.LoadWithInheritance(env, workspaceRoot, out var inheritance);
-    ReplaceLoad(result);
-    lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
+    var config = PapyraConfig.Load(workspaceRoot, out var configErrors);
+    foreach (var err in configErrors) Console.Error.WriteLine($"[Papyra] Config warning: {err}");
 
-    var modNames = env.ModAssemblyPaths.Count > 0
-        ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
-        : "none";
-    var xmlSource = inheritance.UsedVanillaCache ? "cached" : "parsed";
-    Console.Error.WriteLine(
-        $"[Papyra] Indexed RimWorld {env.GameVersion ?? "unknown"}: " +
-        $"DLLs in {result.Elapsed.TotalMilliseconds:F0}ms ({result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}], {result.IndexedTypeCount} lazy types); " +
-        $"XML in {inheritance.LoadElapsed.TotalMilliseconds:F0}ms ({inheritance.VanillaNamedDefCount} vanilla bases, {inheritance.VanillaDefCount} vanilla defNames [{xmlSource}]; {inheritance.ModNamedDefCount} mod bases, {inheritance.ModDefCount} mod defNames).");
-
-    return new DocumentAnalyzer(result.Schema, inheritanceIndex: inheritance);
+    var workspaces = WorkspaceAnalyzers.Load(env, workspaceRoot, config, log: Console.Error);
+    ReplaceWorkspace(workspaces);
+    lastDllFingerprint = ComputeAssemblyFingerprint(workspaces.WatchedAssemblyPaths);
+    return workspaces;
 }
 
-SchemaRegistry? ReloadSchemaOnDllChange(string? configuredRimWorldPath, string? workspaceRoot) {
-    // Brief settle delay so `dotnet build` finishes writing the DLL before we read it
+WorkspaceAnalyzers? ReloadWorkspace(
+    string? configuredRimWorldPath, string? workspaceRoot, bool configChanged, WorkspaceAnalyzers previous) {
+    // Brief settle delay so builds or editor saves finish flushing to disk before we read
     Thread.Sleep(250);
 
     var env = RimWorldLocator.Discover(configuredRimWorldPath, workspaceRoot);
     if (env is null) return null;
 
-    var fingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
-    if (fingerprint == lastModDllFingerprint) return null;
+    var config = PapyraConfig.Load(workspaceRoot, out var configErrors, out var hasFatalConfigError);
+    foreach (var err in configErrors) Console.Error.WriteLine($"[Papyra] Config warning: {err}");
+    if (hasFatalConfigError) {
+        Console.Error.WriteLine("[Papyra] Keeping previous workspace until .papyra.json is valid.");
+        return null;
+    }
+
+    if (!configChanged) {
+        var candidateDlls = WorkspaceAnalyzers.CollectCandidateAssemblies(env, config);
+        if (ComputeAssemblyFingerprint(candidateDlls) == lastDllFingerprint) return null;
+    }
 
     for (var attempt = 0; attempt < 2; attempt++) {
         try {
-            var result = RimWorldSchemaLoader.Load(env);
-            lastModDllFingerprint = ComputeModDllFingerprint(env.ModAssemblyPaths);
-            ReplaceLoad(result);
-
-            var modNames = env.ModAssemblyPaths.Count > 0
-                ? string.Join(", ", env.ModAssemblyPaths.Select(Path.GetFileName))
-                : "none";
-            Console.Error.WriteLine(
-                $"[Papyra] Hot-reloaded DLLs in {result.Elapsed.TotalMilliseconds:F0}ms: " +
-                $"{result.VanillaDefCount} vanilla defs, {result.ModDefCount} mod defs [{modNames}].");
-
-            return result.Schema;
+            var reloaded = configChanged
+                ? WorkspaceAnalyzers.Load(env, workspaceRoot, config, log: Console.Error)
+                : WorkspaceAnalyzers.ReloadSchemasOnly(env, config, previous, Console.Error);
+            lastDllFingerprint = ComputeAssemblyFingerprint(reloaded.WatchedAssemblyPaths);
+            ReplaceWorkspace(reloaded);
+            return reloaded;
         } catch (Exception ex) when (attempt == 0) {
-            Console.Error.WriteLine($"[Papyra] Mod DLL reload retry after transient error: {ex.Message}");
+            Console.Error.WriteLine($"[Papyra] Workspace reload retry after transient error: {ex.Message}");
             Thread.Sleep(250);
         } catch (Exception ex) {
-            Console.Error.WriteLine($"[Papyra] Mod DLL reload failed, keeping previous schema: {ex.Message}");
+            Console.Error.WriteLine($"[Papyra] Workspace reload failed, keeping previous state: {ex.Message}");
             return null;
         }
     }
@@ -77,9 +75,9 @@ SchemaRegistry? ReloadSchemaOnDllChange(string? configuredRimWorldPath, string? 
     return null;
 }
 
-static string ComputeModDllFingerprint(IReadOnlyList<string> modAssemblyPaths) {
+static string ComputeAssemblyFingerprint(IReadOnlyList<string> assemblyPaths) {
     var sb = new StringBuilder();
-    foreach (var path in modAssemblyPaths) {
+    foreach (var path in assemblyPaths) {
         try {
             var info = new FileInfo(path);
             sb.Append(path).Append('|')
@@ -93,9 +91,9 @@ static string ComputeModDllFingerprint(IReadOnlyList<string> modAssemblyPaths) {
     return sb.ToString();
 }
 
-var server = new LspServer(transport, emptyAnalyzer, CreateInitialAnalyzer, ReloadSchemaOnDllChange);
+var server = new LspServer(transport, emptyWorkspace, CreateInitialWorkspace, ReloadWorkspace);
 try {
     return await server.RunAsync();
 } finally {
-    ReplaceLoad(null);
+    ReplaceWorkspace(null);
 }

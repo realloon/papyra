@@ -17,6 +17,8 @@ public sealed record CheckSummary(
     int Hints,
     int ExitCode);
 
+// RimWorld semantic linter ("enhanced xmllint"): skips XML syntax validation (delegated to xmllint),
+// exits 1 on Error/Warning to match in-game red/yellow logs, and prints Hints with exit 0 under --strict.
 public static class CliRunner {
     private static readonly HashSet<string> SkippedDirectoryNames = new(StringComparer.OrdinalIgnoreCase) {
         ".git", ".vs", ".vscode", ".idea", "bin", "obj", "node_modules", "Source", "Languages"
@@ -114,6 +116,12 @@ public static class CliRunner {
         if (!TryCollectFiles(options.Targets, stderr, out var files)) return 2;
 
         var workspaceRoot = ResolveWorkspaceRoot(options.WorkspaceRoot, options.Targets);
+        var config = PapyraConfig.Load(workspaceRoot, out var configErrors);
+        if (configErrors.Count > 0) {
+            foreach (var err in configErrors) stderr.WriteLine(err);
+            return 2;
+        }
+
         var env = RimWorldLocator.Discover(options.RimWorldPath, workspaceRoot);
         if (env is null) {
             stderr.WriteLine(string.IsNullOrWhiteSpace(options.RimWorldPath)
@@ -122,22 +130,20 @@ public static class CliRunner {
             return 2;
         }
 
-        RimWorldLoadResult loaded;
-        DefInheritanceIndex inheritance;
+        var analyzerOptions = new AnalyzerOptions {
+            RedundantDefaultSeverity = options.Strict ? DiagnosticSeverity.Hint : null
+        };
+
+        WorkspaceAnalyzers workspaces;
         try {
-            loaded = RimWorldSchemaLoader.LoadWithInheritance(env, workspaceRoot, out inheritance);
+            workspaces = WorkspaceAnalyzers.Load(env, workspaceRoot, config, analyzerOptions);
         } catch (Exception ex) {
             stderr.WriteLine($"Failed to load RimWorld metadata: {ex.Message}");
             return 2;
         }
 
-        using (loaded) {
-            var analyzerOptions = new AnalyzerOptions {
-                RedundantDefaultSeverity = options.Strict ? DiagnosticSeverity.Hint : null
-            };
-            var analyzer = new DocumentAnalyzer(loaded.Schema, analyzerOptions, inheritance);
-
-            var summary = CheckFiles(analyzer, files, Directory.GetCurrentDirectory(), stdout, stderr);
+        using (workspaces) {
+            var summary = CheckFiles(workspaces, files, Directory.GetCurrentDirectory(), stdout, stderr);
             return summary.ExitCode;
         }
     }
@@ -147,16 +153,25 @@ public static class CliRunner {
         IReadOnlyList<string> files,
         string displayBaseDir,
         TextWriter stdout,
+        TextWriter stderr) =>
+        CheckFiles(new WorkspaceAnalyzers(analyzer), files, displayBaseDir, stdout, stderr);
+
+    internal static CheckSummary CheckFiles(
+        WorkspaceAnalyzers workspaces,
+        IReadOnlyList<string> files,
+        string displayBaseDir,
+        TextWriter stdout,
         TextWriter stderr) {
-        var schema = analyzer.Schema;
-        var includeHints = analyzer.Options.RedundantDefaultSeverity is not null;
-        var parsedDocs = new List<(string FilePath, XmlDocument Doc)>(files.Count);
+        var includeHints = workspaces.RootAnalyzer.Options.RedundantDefaultSeverity is not null;
+        var parsedDocs = new List<(string FilePath, DocumentAnalyzer Analyzer, XmlDocument Doc)>(files.Count);
 
         foreach (var file in files) {
+            var analyzer = workspaces.GetAnalyzerForPath(file);
+            var schema = analyzer.Schema;
             var uri = new Uri(Path.GetFullPath(file)).AbsoluteUri;
             if (analyzer.InheritanceIndex.TryGetModDocument(uri, out var preloaded)) {
                 if (preloaded.Root is not null && schema.TryGetRoot(preloaded.Root.Name, out _)) {
-                    parsedDocs.Add((file, preloaded));
+                    parsedDocs.Add((file, analyzer, preloaded));
                 }
 
                 continue;
@@ -174,17 +189,17 @@ public static class CliRunner {
             if (doc.Root is null || !schema.TryGetRoot(doc.Root.Name, out _)) continue;
 
             if (doc.Root.Name == schema.RootElementName) {
-                analyzer.InheritanceIndex.UpdateDocument(uri, doc);
+                workspaces.UpdateDocument(uri, doc);
             }
 
-            parsedDocs.Add((file, doc));
+            parsedDocs.Add((file, analyzer, doc));
         }
 
         var errors = 0;
         var warnings = 0;
         var hints = 0;
 
-        foreach (var (file, doc) in parsedDocs) {
+        foreach (var (file, analyzer, doc) in parsedDocs) {
             var displayPath = FormatDisplayPath(file, displayBaseDir);
             foreach (var diag in analyzer.Diagnose(doc)) {
                 switch (diag.Severity) {
@@ -252,6 +267,7 @@ public static class CliRunner {
         return true;
     }
 
+    // Intentionally scans all non-ignored subdirs without multi-version filtering until real demand warrants it.
     private static void CollectXmlFilesInDirectory(string rootDir, HashSet<string> seen, List<string> results) {
         var pending = new Stack<string>();
         pending.Push(rootDir);

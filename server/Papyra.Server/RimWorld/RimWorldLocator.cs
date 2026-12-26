@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Papyra.Server.Xml;
 
 namespace Papyra.Server.RimWorld;
 
@@ -6,7 +7,8 @@ public sealed record RimWorldEnvironment(
     string RimWorldRoot,
     string BaseAssemblyPath,
     string? GameVersion,
-    IReadOnlyList<string> ModAssemblyPaths);
+    IReadOnlyList<string> ModAssemblyPaths,
+    IReadOnlyList<string>? DependencyAssemblyPaths = null);
 
 public static partial class RimWorldLocator {
     private static readonly HashSet<string> SkippedLibraryNames = new(StringComparer.OrdinalIgnoreCase) {
@@ -25,7 +27,7 @@ public static partial class RimWorldLocator {
 
         var gameVersion = ReadMajorMinorVersion(rimWorldRoot);
         var modAssemblies = workspaceRoot is not null
-            ? FindWorkspaceModAssemblies(workspaceRoot, gameVersion)
+            ? FindModAssembliesInDir(workspaceRoot, gameVersion)
             : [];
 
         return new RimWorldEnvironment(rimWorldRoot, baseAssembly, gameVersion, modAssemblies);
@@ -46,8 +48,8 @@ public static partial class RimWorldLocator {
         return null;
     }
 
-    private static IReadOnlyList<string> FindWorkspaceModAssemblies(string workspaceRoot, string? gameMajorMinor) {
-        if (!Directory.Exists(workspaceRoot)) return [];
+    internal static IReadOnlyList<string> FindModAssembliesInDir(string modRoot, string? gameMajorMinor) {
+        if (!Directory.Exists(modRoot)) return [];
 
         var results = new List<string>();
         var seenFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -64,17 +66,51 @@ public static partial class RimWorldLocator {
             }
         }
 
-        // 1. Version-specific Assemblies/ (matching game version if present, else highest x.y version dir)
-        var versionedAssembliesDir = FindBestVersionedSubdir(workspaceRoot, gameMajorMinor, "Assemblies", "*.dll");
+        var versionedAssembliesDir = FindBestVersionedSubdir(modRoot, gameMajorMinor, "Assemblies", "*.dll");
         if (versionedAssembliesDir is not null) {
             CollectFromDir(versionedAssembliesDir);
         }
 
-        // 2. Cross-version root Assemblies/ and Common/Assemblies/
-        CollectFromDir(Path.Combine(workspaceRoot, "Assemblies"));
-        CollectFromDir(Path.Combine(workspaceRoot, "Common", "Assemblies"));
+        CollectFromDir(Path.Combine(modRoot, "Assemblies"));
+        CollectFromDir(Path.Combine(modRoot, "Common", "Assemblies"));
 
         return results;
+    }
+
+    internal static IReadOnlyList<string> FindModDefDirs(string modRoot, string? gameMajorMinor) {
+        if (!Directory.Exists(modRoot)) return [];
+
+        var results = new List<string>(3);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddIfExists(string? dir) {
+            if (dir is null || !Directory.Exists(dir)) return;
+            var full = Path.GetFullPath(dir);
+            if (seen.Add(full)) results.Add(full);
+        }
+
+        AddIfExists(FindBestVersionedSubdir(modRoot, gameMajorMinor, "Defs"));
+        AddIfExists(Path.Combine(modRoot, "Defs"));
+        AddIfExists(Path.Combine(modRoot, "Common", "Defs"));
+        return results;
+    }
+
+    internal static string ReadModDisplayName(string modRoot) {
+        var aboutPath = Path.Combine(modRoot, "About", "About.xml");
+        if (File.Exists(aboutPath)) {
+            try {
+                var doc = XmlParser.Parse(File.ReadAllText(aboutPath));
+                if (doc.Root is { Name: "ModMetaData", HasChildren: true }) {
+                    var nameEl = doc.Root.Children.FirstOrDefault(c =>
+                        c.IsOpenTagComplete && c.Name == "name" && !string.IsNullOrWhiteSpace(c.InnerText));
+                    if (nameEl is not null) return nameEl.InnerText!.Trim();
+                }
+            } catch {
+                /* fall back to directory name */
+            }
+        }
+
+        return Path.GetFileName(modRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
     }
 
     internal static string? FindBestVersionedSubdir(

@@ -34,6 +34,7 @@ public sealed class SchemaType(Action<SchemaType>? populate = null) {
     public SchemaType? ItemType { get; private init; }
     public string ItemElementName { get; private init; } = "li";
     public bool AllowRepeatableChildren { get; init; }
+    // Triggers Class="$1" completion snippets; bare elements remain valid and rely on PAP011 for unknown fields.
     public bool RequiresClassAttribute { get; init; }
     public IReadOnlyList<string> EnumValues { get; init; } = [];
     public bool IsFlagsEnum { get; init; }

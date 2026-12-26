@@ -228,14 +228,21 @@ public sealed class LspServerTests {
         inputStream.Position = 0;
 
         var transport = new JsonRpcTransport(inputStream, outputStream);
-        var initialAnalyzer = new DocumentAnalyzer(initialSchema, inheritanceIndex: inheritance);
+        var initialWorkspaces =
+            new WorkspaceAnalyzers(new DocumentAnalyzer(initialSchema, inheritanceIndex: inheritance));
+        var observedConfigChanged = true;
         var server = new LspServer(
             transport,
-            initialAnalyzer,
-            (_, _) => initialAnalyzer,
-            (_, _) => updatedSchema);
+            initialWorkspaces,
+            (_, _) => initialWorkspaces,
+            (_, _, configChanged, previous) => {
+                observedConfigChanged = configChanged;
+                return new WorkspaceAnalyzers(new DocumentAnalyzer(
+                    updatedSchema, previous.RootAnalyzer.Options, previous.RootAnalyzer.InheritanceIndex));
+            });
 
         Assert.Equal(0, await server.RunAsync());
+        Assert.False(observedConfigChanged);
 
         outputStream.Position = 0;
         var reader = new JsonRpcTransport(outputStream, Stream.Null);

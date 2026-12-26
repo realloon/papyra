@@ -12,8 +12,8 @@ public static class XmlParser {
     }
 
     /// <summary>
-    /// Fast streaming scan for immutable vanilla/DLC &lt;Defs&gt; files.
-    /// Avoids allocating SourceText and skips XmlElement trees for unnamed Defs and &lt;li&gt; subtrees.
+    /// Streaming scan for read-only &lt;Defs&gt; files (vanilla/DLC and dependency mods);
+    /// skips SourceText and non-named subtrees.
     /// </summary>
     public static void ScanDefs(
         string text,
@@ -74,7 +74,7 @@ public static class XmlParser {
         }
 
         private void ParseOpenTag(XmlDocument doc, List<XmlElement> openStack) {
-            var tagStart = _pos++; // skip '<'
+            var tagStart = _pos++;
             var nameStart = _pos;
             var name = InternSpan(ReadName());
             var nameEnd = _pos;
@@ -125,7 +125,7 @@ public static class XmlParser {
 
         private void ParseCloseTag(List<XmlElement> openStack) {
             var tagStart = _pos;
-            _pos += 2; // skip "</"
+            _pos += 2;
             SkipWhitespace();
             var nameStart = _pos;
             var nameSpan = ReadName();
@@ -146,8 +146,6 @@ public static class XmlParser {
             openStack.RemoveRange(matchIdx, openStack.Count - matchIdx);
         }
 
-        // --- Fast Vanilla <Defs> Streaming Scanner ---
-
         public void ScanDefs(
             Action<string, string?, string, bool, TextRange, XmlElement> onNamedDef,
             Action<string, string, string?, TextRange> onDef) {
@@ -158,7 +156,7 @@ public static class XmlParser {
                     continue;
                 }
 
-                _pos++; // skip '<'
+                _pos++;
                 var rootName = ReadName();
                 if (rootName.SequenceEqual("Defs") && !SkipOpenTagRemainder()) {
                     ScanDefsChildren(onNamedDef, onDef);
@@ -189,7 +187,7 @@ public static class XmlParser {
         private void ScanTopLevelDef(
             Action<string, string?, string, bool, TextRange, XmlElement> onNamedDef,
             Action<string, string, string?, TextRange> onDef) {
-            _pos++; // skip '<'
+            _pos++;
             var tagSpan = ReadName();
             if (tagSpan.IsEmpty) {
                 SkipUntilGt();
@@ -255,7 +253,7 @@ public static class XmlParser {
                 return;
             }
 
-            // Fast path (~94% of vanilla Defs): zero XmlElement allocations, read only <defName> and <label>
+            // Unnamed Defs cannot be inherited via ParentName; skip XmlElement allocation and read only defName/label.
             string? concreteDefName = null, concreteLabel = null;
             TextRange concreteRange = default;
             ScanUnnamedConcreteDef(tagSpan, ref concreteDefName, ref concreteRange, ref concreteLabel);
@@ -278,7 +276,7 @@ public static class XmlParser {
                     continue;
                 }
 
-                _pos++; // skip '<'
+                _pos++;
                 var childName = ReadName();
                 if (SkipOpenTagRemainder() || childName.IsEmpty) continue;
 
@@ -334,7 +332,7 @@ public static class XmlParser {
                     continue;
                 }
 
-                _pos++; // skip '<'
+                _pos++;
                 var childNameSpan = ReadName();
                 if (childNameSpan.SequenceEqual("li")) {
                     stack[^1].HasOmittedChildren = true;
@@ -422,8 +420,6 @@ public static class XmlParser {
                 if (!SkipOpenTagRemainder()) depth++;
             }
         }
-
-        // --- Shared Tokenization Primitives ---
 
         private bool TryReadNextAttr(
             out int nameStart, out int nameEnd, out bool hasVal, out int valStart, out int valEnd, out TagClose close) {

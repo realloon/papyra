@@ -85,6 +85,7 @@ internal sealed class LoadedModule : IDisposable {
     public MetadataReader Reader { get; }
     public string AssemblyName { get; }
     public bool IsMod { get; }
+    private readonly bool _isBase;
     public MetadataSignatureProvider SignatureProvider { get; }
 
     public HashSet<EntityHandle> FlagsAttrCtors {
@@ -108,23 +109,26 @@ internal sealed class LoadedModule : IDisposable {
         }
     }
 
-    private LoadedModule(PEReader peReader, MetadataReader reader, bool isMod) {
+    private LoadedModule(PEReader peReader, MetadataReader reader, bool isMod, bool isBase) {
         PeReader = peReader;
         Reader = reader;
         IsMod = isMod;
+        _isBase = isBase;
         AssemblyName = reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : "";
         SignatureProvider = new MetadataSignatureProvider(this);
     }
 
-    public static LoadedModule? TryLoadInMemory(string path, bool isMod) {
-        var bytes = File.ReadAllBytes(path);
-        var peReader = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(bytes));
+    public static LoadedModule? TryLoadInMemory(string path, bool isMod, bool isBase = false) =>
+        TryLoadFromBytes(ImmutableCollectionsMarshal.AsImmutableArray(File.ReadAllBytes(path)), isMod, isBase);
+
+    public static LoadedModule? TryLoadFromBytes(ImmutableArray<byte> bytes, bool isMod, bool isBase = false) {
+        var peReader = new PEReader(bytes);
         if (!peReader.HasMetadata) {
             peReader.Dispose();
             return null;
         }
 
-        return new LoadedModule(peReader, peReader.GetMetadataReader(), isMod);
+        return new LoadedModule(peReader, peReader.GetMetadataReader(), isMod, isBase);
     }
 
     public string GetCachedNamespace(StringHandle handle) {
@@ -218,7 +222,7 @@ internal sealed class LoadedModule : IDisposable {
             }
         }
 
-        if (!IsMod) {
+        if (_isBase) {
             foreach (var tdh in Reader.TypeDefinitions) {
                 var td = Reader.GetTypeDefinition(tdh);
                 if (MatchWellKnownAttr(td.Namespace, td.Name) is not { } set) continue;
@@ -339,10 +343,13 @@ public static class RimWorldSchemaLoader {
     public static RimWorldLoadResult LoadWithInheritance(
         RimWorldEnvironment env,
         string? workspaceRoot,
-        out DefInheritanceIndex inheritance) {
-        var schemaTask = Task.Run(() => Load(env));
+        out DefInheritanceIndex inheritance,
+        IReadOnlyList<string>? dependencyModDirs = null,
+        IReadOnlyList<string>? extraModDefDirs = null,
+        ImmutableArray<byte>? sharedBaseAssemblyBytes = null) {
+        var schemaTask = Task.Run(() => Load(env, sharedBaseAssemblyBytes));
         try {
-            inheritance = DefInheritanceIndex.Load(env, workspaceRoot);
+            inheritance = DefInheritanceIndex.Load(env, workspaceRoot, dependencyModDirs, extraModDefDirs);
         } catch {
             try {
                 schemaTask.GetAwaiter().GetResult().Dispose();
@@ -356,24 +363,42 @@ public static class RimWorldSchemaLoader {
         return schemaTask.GetAwaiter().GetResult();
     }
 
-    public static RimWorldLoadResult Load(RimWorldEnvironment env) {
+    public static RimWorldLoadResult Load(RimWorldEnvironment env,
+        ImmutableArray<byte>? sharedBaseAssemblyBytes = null) {
         var sw = Stopwatch.StartNew();
+        var dependencyPaths = env.DependencyAssemblyPaths ?? [];
 
         var searchDirs = new[] { Path.GetDirectoryName(env.BaseAssemblyPath) }
+            .Concat(dependencyPaths.Select(Path.GetDirectoryName))
             .Concat(env.ModAssemblyPaths.Select(Path.GetDirectoryName))
             .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Cast<string>()
             .ToList();
 
-        var loadedModules = new List<LoadedModule>(1 + env.ModAssemblyPaths.Count);
-        var ownedResources = new List<IDisposable>(1 + env.ModAssemblyPaths.Count);
+        var loadedModules = new List<LoadedModule>(1 + dependencyPaths.Count + env.ModAssemblyPaths.Count);
+        var ownedResources = new List<IDisposable>(1 + dependencyPaths.Count + env.ModAssemblyPaths.Count);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try {
-            var baseMod = LoadedModule.TryLoadInMemory(env.BaseAssemblyPath, isMod: false)
+            var baseFull = Path.GetFullPath(env.BaseAssemblyPath);
+            seenPaths.Add(baseFull);
+            var baseMod = (sharedBaseAssemblyBytes is { IsDefault: false } sharedBytes
+                              ? LoadedModule.TryLoadFromBytes(sharedBytes, isMod: false, isBase: true)
+                              : LoadedModule.TryLoadInMemory(env.BaseAssemblyPath, isMod: false, isBase: true))
                           ?? throw new InvalidDataException($"Assembly has no .NET metadata: {env.BaseAssemblyPath}");
             loadedModules.Add(baseMod);
 
+            foreach (var depDll in dependencyPaths) {
+                if (!seenPaths.Add(Path.GetFullPath(depDll))) continue;
+                try {
+                    if (LoadedModule.TryLoadInMemory(depDll, isMod: false) is { } dep) loadedModules.Add(dep);
+                } catch {
+                    /* ignore unreadable/non-.NET DLLs */
+                }
+            }
+
             foreach (var modDll in env.ModAssemblyPaths) {
+                if (!seenPaths.Add(Path.GetFullPath(modDll))) continue;
                 try {
                     if (LoadedModule.TryLoadInMemory(modDll, isMod: true) is { } mod) loadedModules.Add(mod);
                 } catch {
@@ -442,7 +467,6 @@ public static class RimWorldSchemaLoader {
                 }
             }
 
-            // BFS all Verse.Def subclasses
             var queue = new Queue<string>();
             _defTypeFullNames.Add(DefFullName);
             queue.Enqueue(DefFullName);
@@ -456,7 +480,7 @@ public static class RimWorldSchemaLoader {
 
         private static TypeEntry? TryCreateTypeEntry(LoadedModule module, TypeDefinitionHandle tdh) {
             var (fullName, simpleName) = module.GetTypeDefName(tdh);
-            // Compiler-generated types (closures, async state machines, <Module>, and anything nested inside them) contain '<'
+            // Skip compiler-generated types (<Module>, closures, state machines).
             if (fullName.Contains('<')) return null;
 
             var td = module.Reader.GetTypeDefinition(tdh);
@@ -470,6 +494,7 @@ public static class RimWorldSchemaLoader {
 
             return new TypeEntry(
                 module, tdh, simpleName, fullName, xmlName, baseFull, baseXmlName,
+                // PatchOperation is non-abstract in RimWorld but always fails at runtime if instantiated directly.
                 IsAbstract: (attrs & TypeAttributes.Abstract) != 0 || fullName == PatchOperationFullName,
                 IsInterface: (attrs & TypeAttributes.Interface) != 0,
                 IsEnum: isEnum,
@@ -867,6 +892,7 @@ public static class RimWorldSchemaLoader {
                 return null;
             }
 
+            // Suppress empty-string defaults only after hierarchy merge so a subclass setting "" clears a non-empty base default.
             if (ctorDefaults.TryGetValue(fieldName, out var explicitDefault)) {
                 return string.IsNullOrEmpty(explicitDefault) ? null : explicitDefault;
             }

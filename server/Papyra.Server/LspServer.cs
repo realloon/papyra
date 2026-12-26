@@ -4,28 +4,50 @@ using System.Text.Json.Serialization.Metadata;
 using Papyra.Server.Analysis;
 using Papyra.Server.Protocol;
 using Papyra.Server.RimWorld;
-using Papyra.Server.Schema;
 using Papyra.Server.Xml;
 
 namespace Papyra.Server;
 
-public sealed class LspServer(
-    JsonRpcTransport transport,
-    DocumentAnalyzer initialAnalyzer,
-    Func<string?, string?, DocumentAnalyzer>? analyzerFactory = null,
-    Func<string?, string?, SchemaRegistry?>? schemaReloader = null) {
+public sealed class LspServer {
     internal static readonly string ServerVersion = ResolveServerVersion();
 
-    private DocumentAnalyzer _analyzer = initialAnalyzer;
+    private readonly JsonRpcTransport _transport;
+    private readonly Func<string?, string?, WorkspaceAnalyzers>? _workspaceFactory;
+    private readonly Func<string?, string?, bool, WorkspaceAnalyzers, WorkspaceAnalyzers?>? _workspaceReloader;
+    private WorkspaceAnalyzers _workspaces;
     private readonly Dictionary<string, XmlDocument> _documents = new(StringComparer.Ordinal);
     private string? _rimworldPath;
     private string? _workspaceRoot;
     private string? _normalizedWorkspaceRoot;
+    private string? _rootConfigPath;
     private bool _shutdownRequested;
+
+    public LspServer(
+        JsonRpcTransport transport,
+        WorkspaceAnalyzers initialWorkspace,
+        Func<string?, string?, WorkspaceAnalyzers>? workspaceFactory = null,
+        Func<string?, string?, bool, WorkspaceAnalyzers, WorkspaceAnalyzers?>? workspaceReloader = null) {
+        _transport = transport;
+        _workspaces = initialWorkspace;
+        _workspaceFactory = workspaceFactory;
+        _workspaceReloader = workspaceReloader;
+    }
+
+    public LspServer(
+        JsonRpcTransport transport,
+        DocumentAnalyzer initialAnalyzer,
+        Func<string?, string?, DocumentAnalyzer>? analyzerFactory = null)
+        : this(
+            transport,
+            new WorkspaceAnalyzers(initialAnalyzer),
+            analyzerFactory is not null
+                ? (rw, ws) => new WorkspaceAnalyzers(analyzerFactory(rw, ws))
+                : null) {
+    }
 
     public async Task<int> RunAsync(CancellationToken ct = default) {
         while (!ct.IsCancellationRequested) {
-            using var message = await transport.ReadMessageAsync(ct);
+            using var message = await _transport.ReadMessageAsync(ct);
             if (message is null) break;
 
             var root = message.RootElement;
@@ -116,8 +138,9 @@ public sealed class LspServer(
             }
 
             case "textDocument/definition": {
-                var result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
-                             _analyzer.GoToDefinition(doc,
+                var uri = GetDocUri(@params);
+                var result = _documents.TryGetValue(uri, out var doc) &&
+                             _workspaces.GetAnalyzerForUri(uri).GoToDefinition(doc,
                                  ReadPosition(@params.GetProperty("position")).ToCore()) is { } def
                     ? new LspLocation(def.Uri, LspRange.FromCore(def.TargetRange))
                     : null;
@@ -126,10 +149,12 @@ public sealed class LspServer(
             }
 
             case "textDocument/references": {
+                var uri = GetDocUri(@params);
                 var includeDecl = !@params.TryGetProperty("context", out var ctx) ||
                                   !ctx.TryGetProperty("includeDeclaration", out var incProp) || incProp.GetBoolean();
-                var locations = _documents.TryGetValue(GetDocUri(@params), out var doc)
-                    ? _analyzer.FindReferences(doc, ReadPosition(@params.GetProperty("position")).ToCore(), includeDecl)
+                var locations = _documents.TryGetValue(uri, out var doc)
+                    ? _workspaces.GetAnalyzerForUri(uri)
+                        .FindReferences(doc, ReadPosition(@params.GetProperty("position")).ToCore(), includeDecl)
                         .Select(r => new LspLocation(r.Uri, LspRange.FromCore(r.TargetRange))).ToList()
                     : [];
                 await WriteResultAsync(id, locations, LspJsonContext.Default.JsonRpcResponseListLspLocation, ct);
@@ -137,9 +162,10 @@ public sealed class LspServer(
             }
 
             case "textDocument/hover": {
-                var result = _documents.TryGetValue(GetDocUri(@params), out var doc) &&
-                             _analyzer.Hover(doc, ReadPosition(@params.GetProperty("position")).ToCore()) is
-                                 { } hover
+                var uri = GetDocUri(@params);
+                var result = _documents.TryGetValue(uri, out var doc) &&
+                             _workspaces.GetAnalyzerForUri(uri)
+                                 .Hover(doc, ReadPosition(@params.GetProperty("position")).ToCore()) is { } hover
                     ? new LspHover(new LspMarkupContent("markdown", hover.Markdown),
                         LspRange.FromCore(doc.Source.GetRange(hover.Span)))
                     : null;
@@ -148,8 +174,10 @@ public sealed class LspServer(
             }
 
             case "textDocument/completion": {
-                var items = _documents.TryGetValue(GetDocUri(@params), out var doc)
-                    ? _analyzer.Complete(doc, ReadPosition(@params.GetProperty("position")).ToCore())
+                var uri = GetDocUri(@params);
+                var items = _documents.TryGetValue(uri, out var doc)
+                    ? _workspaces.GetAnalyzerForUri(uri)
+                        .Complete(doc, ReadPosition(@params.GetProperty("position")).ToCore())
                         .Select(c => new LspCompletionItem(
                             c.Label, (int)c.Kind, c.Detail,
                             c.Documentation is not null ? new LspMarkupContent("markdown", c.Documentation) : null,
@@ -166,7 +194,7 @@ public sealed class LspServer(
             case "textDocument/codeAction": {
                 var uri = GetDocUri(@params);
                 var actions = _documents.TryGetValue(uri, out var doc)
-                    ? _analyzer.GetCodeActions(doc,
+                    ? _workspaces.GetAnalyzerForUri(uri).GetCodeActions(doc,
                             doc.Source.GetSpan(ReadRange(@params.GetProperty("range")).ToCore()))
                         .Select(a => new LspCodeAction(
                             a.Title, a.Kind, a.IsPreferred,
@@ -215,11 +243,14 @@ public sealed class LspServer(
         _rimworldPath = rimworldPath;
         _workspaceRoot = workspaceRoot;
         _normalizedWorkspaceRoot = !string.IsNullOrWhiteSpace(workspaceRoot)
-            ? Path.GetFullPath(workspaceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar
+            ? PapyraConfig.EnsureTrailingSeparator(Path.GetFullPath(workspaceRoot))
+            : null;
+        _rootConfigPath = _normalizedWorkspaceRoot is not null
+            ? Path.Combine(_normalizedWorkspaceRoot, PapyraConfig.FileName)
             : null;
 
-        if (analyzerFactory is not null) _analyzer = analyzerFactory(rimworldPath, workspaceRoot);
-        if (initOpts is not null) _analyzer.Options = initOpts;
+        if (_workspaceFactory is not null) _workspaces = _workspaceFactory(rimworldPath, workspaceRoot);
+        if (initOpts is not null) _workspaces.SetOptions(initOpts);
     }
 
     private void ApplyConfiguration(JsonElement @params) {
@@ -228,7 +259,10 @@ public sealed class LspServer(
             settings.TryGetProperty("papyra", out var papyra) && papyra.ValueKind == JsonValueKind.Object &&
             papyra.TryGetProperty("diagnostics", out var diag) && diag.ValueKind == JsonValueKind.Object &&
             diag.TryGetProperty("redundantDefault", out var sev) && sev.ValueKind == JsonValueKind.String) {
-            _analyzer.Options = _analyzer.Options with { RedundantDefaultSeverity = ParseSeverity(sev.GetString()) };
+            var updated = _workspaces.RootAnalyzer.Options with {
+                RedundantDefaultSeverity = ParseSeverity(sev.GetString())
+            };
+            _workspaces.SetOptions(updated);
         }
     }
 
@@ -238,8 +272,7 @@ public sealed class LspServer(
             return;
         }
 
-        bool shouldReloadDlls = false, shouldRepublish = false;
-        var index = _analyzer.InheritanceIndex;
+        bool shouldReloadConfig = false, shouldReloadDlls = false, shouldRepublish = false;
 
         foreach (var change in changes.EnumerateArray()) {
             if (!change.TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String) continue;
@@ -250,15 +283,18 @@ public sealed class LspServer(
             if (localPath is null) continue;
             var changeType = change.TryGetProperty("type", out var typeProp) ? typeProp.GetInt32() : 2;
 
-            if (localPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) {
+            if (_rootConfigPath is not null &&
+                Path.GetFullPath(localPath).Equals(_rootConfigPath, StringComparison.OrdinalIgnoreCase)) {
+                shouldReloadConfig = true;
+            } else if (localPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) {
                 shouldReloadDlls = true;
             } else if (localPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) {
                 if (changeType == 3) {
-                    if (index.RemoveDocument(uri)) shouldRepublish = true;
+                    if (_workspaces.RemoveDocument(uri)) shouldRepublish = true;
                 } else if (!_documents.ContainsKey(uri) && File.Exists(localPath)) {
                     try {
                         var doc = XmlParser.Parse(await File.ReadAllTextAsync(localPath, ct));
-                        if (index.UpdateDocument(uri, doc)) shouldRepublish = true;
+                        if (_workspaces.UpdateDocument(uri, doc)) shouldRepublish = true;
                     } catch {
                         /* ignore transient read errors */
                     }
@@ -266,8 +302,17 @@ public sealed class LspServer(
             }
         }
 
-        if (shouldReloadDlls && schemaReloader?.Invoke(_rimworldPath, _workspaceRoot) is { } reloadedSchema) {
-            _analyzer = new DocumentAnalyzer(reloadedSchema, _analyzer.Options, index);
+        if ((shouldReloadConfig || shouldReloadDlls) &&
+            _workspaceReloader?.Invoke(_rimworldPath, _workspaceRoot, shouldReloadConfig, _workspaces) is
+                { } reloaded) {
+            reloaded.SetOptions(_workspaces.RootAnalyzer.Options);
+            if (shouldReloadConfig) {
+                foreach (var (uri, doc) in _documents) {
+                    if (IsInsideWorkspace(uri)) reloaded.UpdateDocument(uri, doc);
+                }
+            }
+
+            _workspaces = reloaded;
             shouldRepublish = true;
         }
 
@@ -278,17 +323,19 @@ public sealed class LspServer(
         var doc = XmlParser.Parse(text);
         _documents[uri] = doc;
 
-        if (IsInsideWorkspace(uri) && _analyzer.InheritanceIndex.UpdateDocument(uri, doc)) {
+        if (IsInsideWorkspace(uri) && _workspaces.UpdateDocument(uri, doc)) {
             await RepublishAllOpenDocumentsAsync(ct);
             return;
         }
 
-        await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, _analyzer.Diagnose(doc)), ct);
+        var analyzer = _workspaces.GetAnalyzerForUri(uri);
+        await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, analyzer.Diagnose(doc)), ct);
     }
 
     private async Task RepublishAllOpenDocumentsAsync(CancellationToken ct) {
         foreach (var (uri, doc) in _documents) {
-            await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, _analyzer.Diagnose(doc)), ct);
+            var analyzer = _workspaces.GetAnalyzerForUri(uri);
+            await PublishDiagnosticsAsync(uri, ConvertDiagnostics(doc, analyzer.Diagnose(doc)), ct);
         }
     }
 
@@ -300,13 +347,13 @@ public sealed class LspServer(
         var changed = false;
         if (File.Exists(localPath)) {
             try {
-                changed = _analyzer.InheritanceIndex.UpdateDocument(
+                changed = _workspaces.UpdateDocument(
                     uri, XmlParser.Parse(await File.ReadAllTextAsync(localPath, ct)));
             } catch {
                 /* ignore disk read errors */
             }
         } else {
-            changed = _analyzer.InheritanceIndex.RemoveDocument(uri);
+            changed = _workspaces.RemoveDocument(uri);
         }
 
         if (changed) await RepublishAllOpenDocumentsAsync(ct);
@@ -336,16 +383,16 @@ public sealed class LspServer(
 
     private Task WriteResultAsync<T>(JsonElement id, T result, JsonTypeInfo<JsonRpcResponse<T>> typeInfo,
         CancellationToken ct) =>
-        transport.WriteMessageAsync(new JsonRpcResponse<T>("2.0", id.Clone(), result), typeInfo, ct);
+        _transport.WriteMessageAsync(new JsonRpcResponse<T>("2.0", id.Clone(), result), typeInfo, ct);
 
     private Task PublishDiagnosticsAsync(string uri, LspDiagnostic[] diagnostics, CancellationToken ct) =>
-        transport.WriteMessageAsync(
+        _transport.WriteMessageAsync(
             new JsonRpcNotification<LspPublishDiagnosticsParams>("2.0", "textDocument/publishDiagnostics",
                 new(uri, diagnostics)),
             LspJsonContext.Default.JsonRpcNotificationLspPublishDiagnosticsParams, ct);
 
     private Task SendErrorAsync(JsonElement id, int code, string message, CancellationToken ct) =>
-        transport.WriteMessageAsync(
+        _transport.WriteMessageAsync(
             new JsonRpcErrorResponse("2.0", id.Clone(), new JsonRpcErrorObject(code, message)),
             LspJsonContext.Default.JsonRpcErrorResponse, ct);
 

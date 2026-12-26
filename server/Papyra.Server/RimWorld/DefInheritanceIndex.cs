@@ -87,7 +87,7 @@ public sealed record ParentChainResolution(
 public sealed class DefInheritanceIndex {
     private static readonly ParentChainResolution EmptyCompleteChain = new([], IsComplete: true);
 
-    // Immutable vanilla layer + small mutable mod layer
+    // Read-only layer (vanilla/DLC + dependency mods) stays out of _modDocs so FindReferences scans only the current mod.
     private Dictionary<string, NamedDefEntry> _vanillaByName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<NamedDefEntry>> _modByName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<NamedDefEntry>> _modNamedByUri = new(StringComparer.Ordinal);
@@ -96,10 +96,10 @@ public sealed class DefInheritanceIndex {
     private readonly Dictionary<string, List<DefEntry>> _modDefsByTag = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<DefEntry>> _modDefsByUri = new(StringComparer.Ordinal);
 
-    // Parsed mod XML documents kept in memory for fast on-demand Find All References
+    // Parsed current-mod <Defs> documents kept for FindReferences and CLI reuse.
     private readonly Dictionary<string, XmlDocument> _modDocs = new(StringComparer.Ordinal);
 
-    private string? _rimWorldDataDir;
+    private readonly List<string> _readOnlyRoots = [];
 
     public int VanillaNamedDefCount { get; private set; }
     public int ModNamedDefCount { get; private set; }
@@ -110,15 +110,18 @@ public sealed class DefInheritanceIndex {
     public int NamedDefVersion { get; private set; }
     public int DefVersion { get; private set; }
 
-    public static DefInheritanceIndex Load(RimWorldEnvironment env, string? workspaceRoot,
+    public static DefInheritanceIndex Load(
+        RimWorldEnvironment env,
+        string? workspaceRoot,
+        IReadOnlyList<string>? dependencyModDirs = null,
+        IReadOnlyList<string>? extraModDefDirs = null,
         string? cacheDirectory = null) {
         var sw = Stopwatch.StartNew();
         var index = new DefInheritanceIndex();
 
-        // 1. Vanilla Core + official DLCs under RimWorldRoot/Data/*/Defs
         var fullRimWorldRoot = Path.GetFullPath(env.RimWorldRoot);
         var dataDir = Path.Combine(fullRimWorldRoot, "Data");
-        index._rimWorldDataDir = dataDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        index._readOnlyRoots.Add(dataDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
 
         var expansionDirs = Directory.Exists(dataDir)
             ? Directory.EnumerateDirectories(dataDir)
@@ -157,35 +160,69 @@ public sealed class DefInheritanceIndex {
         }
 
         foreach (var def in vanillaDefs) {
-            index.AddVanillaDef(def);
-            index.VanillaDefCount++;
+            if (index.AddVanillaDef(def)) index.VanillaDefCount++;
         }
 
-        // 2. Workspace Mod Defs (always parsed fresh — small and frequently edited)
-        if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot)) {
-            var modTargets = new List<(string FilePath, string SourceLabel)>();
-            var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Dependency mod Defs overwrite vanilla keys in the read-only layer and stay out of VanillaXmlCache.
+        if (dependencyModDirs is { Count: > 0 }) {
+            var depTargets = new List<(string FilePath, string SourceLabel)>();
+            var seenDepDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            void CollectModDir(string? dir) {
-                if (dir is not null && seenDirs.Add(dir)) CollectXmlFiles(dir, "Mod", modTargets);
+            foreach (var depModDir in dependencyModDirs) {
+                if (string.IsNullOrWhiteSpace(depModDir) || !Directory.Exists(depModDir)) continue;
+                var fullDep = Path.GetFullPath(depModDir);
+                if (!seenDepDirs.Add(fullDep)) continue;
+
+                index._readOnlyRoots.Add(PapyraConfig.EnsureTrailingSeparator(fullDep));
+                var label = RimWorldLocator.ReadModDisplayName(fullDep);
+                foreach (var defDir in RimWorldLocator.FindModDefDirs(fullDep, env.GameVersion)) {
+                    CollectXmlFiles(defDir, label, depTargets);
+                }
             }
 
-            CollectModDir(RimWorldLocator.FindBestVersionedSubdir(workspaceRoot, env.GameVersion, "Defs"));
-            CollectModDir(Path.Combine(workspaceRoot, "Defs"));
-            CollectModDir(Path.Combine(workspaceRoot, "Common", "Defs"));
+            if (depTargets.Count > 0) {
+                var (depNamed, depDefs) = ScanVanillaFilesInParallel(depTargets);
+                foreach (var entry in depNamed) {
+                    if (!index._vanillaByName.ContainsKey(entry.Name)) index.VanillaNamedDefCount++;
+                    index._vanillaByName[entry.Name] = entry;
+                }
 
-            if (modTargets.Count > 0) {
-                foreach (var (uri, doc, named, defs) in ParseModFilesInParallel(modTargets)) {
-                    index._modDocs[uri] = doc;
-                    foreach (var entry in named) {
-                        index.AddModNamed(entry);
-                        index.ModNamedDefCount++;
-                    }
+                foreach (var def in depDefs) {
+                    if (index.AddVanillaDef(def, overwrite: true)) index.VanillaDefCount++;
+                }
+            }
+        }
 
-                    foreach (var def in defs) {
-                        index.AddModDef(def);
-                        index.ModDefCount++;
-                    }
+        var modTargets = new List<(string FilePath, string SourceLabel)>();
+        var seenModDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectModDir(string dir) {
+            if (seenModDirs.Add(Path.GetFullPath(dir))) CollectXmlFiles(dir, "Mod", modTargets);
+        }
+
+        if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot)) {
+            foreach (var dir in RimWorldLocator.FindModDefDirs(workspaceRoot, env.GameVersion)) {
+                CollectModDir(dir);
+            }
+        }
+
+        if (extraModDefDirs is { Count: > 0 }) {
+            foreach (var dir in extraModDefDirs) {
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir)) CollectModDir(dir);
+            }
+        }
+
+        if (modTargets.Count > 0) {
+            foreach (var (uri, doc, named, defs) in ParseModFilesInParallel(modTargets)) {
+                index._modDocs[uri] = doc;
+                foreach (var entry in named) {
+                    index.AddModNamed(entry);
+                    index.ModNamedDefCount++;
+                }
+
+                foreach (var def in defs) {
+                    index.AddModDef(def);
+                    index.ModDefCount++;
                 }
             }
         }
@@ -197,7 +234,7 @@ public sealed class DefInheritanceIndex {
 
     public bool UpdateDocument(string uri, XmlDocument document, bool isFromMod = true, string sourceLabel = "Mod") {
         var filePath = TryUriToLocalPath(uri);
-        if (isFromMod && filePath is not null && IsRimWorldDataPath(filePath)) return false;
+        if (isFromMod && filePath is not null && IsReadOnlyPath(filePath)) return false;
 
         var displayPath = filePath ?? uri;
         var fileName = filePath is not null ? Path.GetFileName(filePath) : uri;
@@ -457,12 +494,18 @@ public sealed class DefInheritanceIndex {
         return current;
     }
 
-    private void AddVanillaDef(DefEntry def) {
+    private bool AddVanillaDef(DefEntry def, bool overwrite = false) {
         if (!_vanillaDefsByTag.TryGetValue(def.DefTagName, out var dict)) {
             _vanillaDefsByTag[def.DefTagName] = dict = new Dictionary<string, DefEntry>(StringComparer.Ordinal);
         }
 
-        dict.TryAdd(def.DefName, def);
+        if (overwrite) {
+            var isNew = !dict.ContainsKey(def.DefName);
+            dict[def.DefName] = def;
+            return isNew;
+        }
+
+        return dict.TryAdd(def.DefName, def);
     }
 
     private void AddModNamed(NamedDefEntry entry) {
@@ -669,10 +712,15 @@ public sealed class DefInheritanceIndex {
         foreach (var f in files) targets.Add((f, sourceLabel));
     }
 
-    private bool IsRimWorldDataPath(string filePath) {
-        if (_rimWorldDataDir is null) return false;
+    private bool IsReadOnlyPath(string filePath) {
+        if (_readOnlyRoots.Count == 0) return false;
         try {
-            return Path.GetFullPath(filePath).StartsWith(_rimWorldDataDir, StringComparison.OrdinalIgnoreCase);
+            var full = Path.GetFullPath(filePath);
+            foreach (var root in _readOnlyRoots) {
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         } catch {
             return false;
         }
