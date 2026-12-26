@@ -2,7 +2,7 @@
   "name": "papyra",
   "displayName": "Papyra",
   "description": "Language server for RimWorld XML files",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "vortex",
   "license": "MIT",
   "repository": "https://github.com/realloon/papyra",
